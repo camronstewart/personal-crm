@@ -1,0 +1,8 @@
+{
+  "web_app_url": "PASTE_APPS_SCRIPT_EXEC_URL_HERE",
+  "sync_key": "PASTE_FROM_/home/box/private/personal-crm-sync-key.txt",
+  "chat_db": "~/Library/Messages/chat.db",
+  "call_db": "~/Library/Application Support/CallHistoryDB/CallHistory.storedata",
+  "addressbook_root": "~/Library/Application Support/AddressBook",
+  "log_dir": "~/PersonalCRM/logs"
+}

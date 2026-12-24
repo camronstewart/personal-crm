@@ -1,0 +1,10 @@
+*.csv
+*.db
+*.db-wal
+*.db-shm
+*.storedata
+*.storedata-wal
+*.storedata-shm
+*.log
+config.json
+.DS_Store

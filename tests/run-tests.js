@@ -1,0 +1,351 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { MockSpreadsheet, createGasEnv } = require('./gas-mock');
+
+const APPS_DIR = path.resolve(__dirname, '../apps-script');
+const SRC_FILES = [
+  'util.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
+  'drafts.js', 'queue.js', 'gmailsync.js', 'calsync.js',
+  'shortlist.js', 'calc.js', 'setup.js', 'triggers.js', 'api.js'
+];
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('  PASS:', name);
+  } catch (err) {
+    console.error('  FAIL:', name);
+    console.error(err);
+    process.exitCode = 1;
+  }
+}
+
+function loadAppsScript(ss, props, fixedNowIso) {
+  const env = createGasEnv(ss, props);
+  const ctx = vm.createContext(env);
+  for (const f of SRC_FILES) {
+    const code = fs.readFileSync(path.join(APPS_DIR, f), 'utf8');
+    vm.runInContext(code, ctx, { filename: f });
+  }
+  if (fixedNowIso) {
+    ctx.nowDate_ = () => new Date(fixedNowIso);
+  }
+  return ctx;
+}
+
+function buildTestSheet() {
+  const ss = new MockSpreadsheet('TEST_CRM_SHEET');
+  ss.addTab('Today', [
+    ['Personal CRM — Today', 'Sync health', '', 'Open items', 0, '', '', '', '', '', '', ''],
+    ['Controls', 'Refresh Gmail/Calendar', false, 'Build queue now', false, '', '', '', '', '', '', ''],
+    ['Tip', '', '', '', '', '', '', '', '', '', '', ''],
+    ['queue_id','contact_id','name','badge','days_overdue','channel','draft_text','logged_call','saw_in_person','mark_sent','snooze_1w','mute']
+  ]);
+  ss.addTab('Contacts', [['contact_id','name','first_name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','preferred_channel','tier','cadence_days_override','birthday','spouse_kids','context_note','holiday_override','muted','snoozed_until','last_touched_at','last_touched_channel','last_touched_source','apple_contact_id','archived','created_at','updated_at']]);
+  ss.addTab('TouchLog', [['touch_id','contact_id','touched_at','channel','direction','source','note','dedupe_key','logged_at']]);
+  ss.addTab('DraftQueue', [['queue_id','contact_id','trigger_type','trigger_key','due_date','channel','draft_text','draft_subject','draft_source','gmail_draft_id','status','snoozed_until','created_at','updated_at','closed_reason']]);
+  ss.addTab('Shortlist_Review', [['keep','suggested_tier','name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','birthday','spouse_kids','last_interaction','interactions_12m','score','score_reason','mothers_day','fathers_day','review_note','apple_contact_id','source','imported_at','committed_contact_id']]);
+  ss.addTab('Holidays', [['holiday_key','label','year','date','default_tiers','enabled']]);
+  ss.addTab('Config', [
+    ['key','value','type','note'],
+    ['schema_version','1','int',''],
+    ['timezone','America/Denver','string',''],
+    ['cadence_inner_circle','30','int',''],
+    ['cadence_close','75','int',''],
+    ['cadence_professional','120','int',''],
+    ['cadence_occasional','','int',''],
+    ['birthday_headsup_days','2','int',''],
+    ['birthday_headsup_tiers','Inner Circle,Close Friends & Family','csv',''],
+    ['overdue_repeat_days','14','int',''],
+    ['calendar_match_enabled','TRUE','bool',''],
+    ['gmail_sync_enabled','TRUE','bool',''],
+    ['mac_sync_stale_days','5','int',''],
+    ['shortlist_max','100','int',''],
+    ['shortlist_prekeep','60','int',''],
+    ['shortlist_committed_at','','timestamp',''],
+    ['voice_notes','Warm and brief','string',''],
+    ['last_mac_sync_at','','timestamp',''],
+    ['last_mac_sync_result','','string',''],
+    ['last_gmail_sync_at','','timestamp',''],
+    ['last_gmail_sync_cursor','','string',''],
+    ['last_cal_sync_at','','timestamp',''],
+    ['last_queue_build_at','','timestamp','']
+  ]);
+  ss.addTab('Templates', [
+    ['template_id','trigger_type','channel','variant','text','subject','active'],
+    ['TPL-1','birthday','iMessage',1,'Happy birthday, {first}! 🎉','',true],
+    ['TPL-2','birthday','Gmail',1,'Happy birthday {first}!','Happy birthday, {first}!',true],
+    ['TPL-3','birthday_heads_up','iMessage',1,'Heads up: {first} birthday in 2d','',true],
+    ['TPL-4','holiday','iMessage',1,'Happy {holiday}, {first}!','',true],
+    ['TPL-5','overdue','iMessage',1,'Hey {first}, how are {spouse_kids} doing?','',true],
+    ['TPL-6','overdue','Gmail',1,'Hey {first}, checking in!','Catching up',true]
+  ]);
+  ss.addTab('Calc_Today', [['queue_id','contact_id','name','trigger_type','badge','due_date','days_overdue','channel','phone_e164','email','draft_text','draft_subject','status','last_touched_at','context_note']]);
+  ss.addTab('Calc_Summary', [['key','value']]);
+  ss.addTab('Access', [['principal','kind','level','allowed_actions','key_hint','approved_by','approved_at','revoked_at']]);
+  ss.addTab('Audit', [['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result']]);
+  return ss;
+}
+
+console.log('=== Personal CRM Stage 1 Apps Script Golden & Unit Tests ===');
+
+test('Q-04: appsscript.json has exact 6 OC-3 A scopes & zero send/modify scopes', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(APPS_DIR, 'appsscript.json'), 'utf8'));
+  const expected = [
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.compose',
+    'https://www.googleapis.com/auth/calendar.readonly',
+    'https://www.googleapis.com/auth/script.external_request',
+    'https://www.googleapis.com/auth/script.scriptapp'
+  ];
+  assert.deepStrictEqual(manifest.oauthScopes, expected);
+  assert.strictEqual(manifest.timeZone, 'America/Denver');
+});
+
+test('Q-04 & Q-03: Zero forbidden send calls or Gmail body/subject/snippet getters in apps-script/', () => {
+  const forbidden = [
+    'sendEmail', 'MailApp', '.send(', 'draft.send', 'Messages.send', 'Drafts.send',
+    'CalendarApp.create', 'getPlainBody', 'getBody', 'getSubject', 'getSnippet'
+  ];
+  for (const f of SRC_FILES) {
+    const src = fs.readFileSync(path.join(APPS_DIR, f), 'utf8');
+    for (const pat of forbidden) {
+      assert.strictEqual(src.includes(pat), false, `Forbidden pattern "${pat}" found in ${f}`);
+    }
+  }
+});
+
+test('HOS-QA-01: lastDataRow_ & appendRowsSafe_ ignore checkbox FALSE rows down to row 200', () => {
+  const ss = buildTestSheet();
+  const cSh = ss.getSheetByName('Contacts');
+  // Simulate pre-formatted checkboxes FALSE in cols P(16) and V(22) down to row 200
+  for (let r = 2; r <= 200; r++) {
+    cSh.getRange(r, 16).setValue(false);
+    cSh.getRange(r, 22).setValue(false);
+  }
+  assert.strictEqual(cSh.getLastRow(), 200);
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' });
+  assert.strictEqual(ctx.lastDataRow_(cSh, 1, 0), 1);
+  const startRow = ctx.appendRowsSafe_(cSh, [Array(24).fill('').map((_, i) => i === 0 ? 'P-001' : (i === 1 ? 'Alice' : ''))], 1, 0);
+  assert.strictEqual(startRow, 2);
+  assert.strictEqual(cSh.getRange(2, 1).getValue(), 'P-001');
+});
+
+test('Q-18: Golden holiday dates 2026-2030 (Easter, Thanksgiving, Mother/Father Day, New Year)', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' });
+  assert.strictEqual(ctx.computeEasterDate_(2026), '2026-04-05');
+  assert.strictEqual(ctx.computeEasterDate_(2027), '2027-03-28');
+  assert.strictEqual(ctx.computeEasterDate_(2028), '2028-04-16');
+  assert.strictEqual(ctx.computeEasterDate_(2029), '2029-04-01');
+  assert.strictEqual(ctx.computeEasterDate_(2030), '2030-04-21');
+  assert.strictEqual(ctx.computeNthWeekday_(2026, 11, 4, 4), '2026-11-26');
+  assert.strictEqual(ctx.computeNthWeekday_(2027, 11, 4, 4), '2027-11-25');
+  assert.strictEqual(ctx.computeNthWeekday_(2028, 11, 4, 4), '2028-11-23');
+  assert.strictEqual(ctx.computeNthWeekday_(2027, 5, 0, 2), '2027-05-09');
+  assert.strictEqual(ctx.computeNthWeekday_(2027, 6, 0, 3), '2027-06-20');
+  const added = ctx.ensureHolidaysTopUp_(ss, 2026, 2035);
+  assert.strictEqual(added, 60);
+  assert.strictEqual(ctx.ensureHolidaysTopUp_(ss, 2026, 2035), 0);
+});
+
+test('Q-11: Phone E.164 & email normalization', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' });
+  assert.strictEqual(ctx.normalizePhoneE164_('(801) 555-0142'), '+18015550142');
+  assert.strictEqual(ctx.normalizePhoneE164_('801.555.0142'), '+18015550142');
+  assert.strictEqual(ctx.normalizePhoneE164_('1-801-555-0142'), '+18015550142');
+  assert.strictEqual(ctx.normalizePhoneE164_('+44 20 7946 0958'), '+442079460958');
+  assert.strictEqual(ctx.normalizePhoneE164_('12345'), '');
+  assert.strictEqual(ctx.normalizeEmail_('  Alice@Example.COM '), 'alice@example.com');
+});
+
+test('Template rendering handles spouse_kids fallback and missing placeholders cleanly', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' });
+  assert.strictEqual(
+    ctx.renderTemplate_('Hey {first}, how are {spouse_kids} doing?', { first: 'Jake', spouse_kids: '' }),
+    'Hey Jake, how are you doing?'
+  );
+  assert.strictEqual(
+    ctx.renderTemplate_('Hey {first}, how are {spouse_kids} doing?', { first: 'Jake', spouse_kids: 'Anna and Max' }),
+    'Hey Jake, how are Anna and Max doing?'
+  );
+});
+
+test('Q-17 & Q-18: Trigger engine (birthdays, Feb 29->Feb 28, heads-up, holidays, overdue, priority, idempotency)', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2027-02-28T06:00:00-07:00');
+  ctx.ensureHolidaysTopUp_(ss, 2026, 2030);
+  const cSh = ss.getSheetByName('Contacts');
+  ctx.appendRowsSafe_(cSh, [
+    ['P-001','Leap Friend','Leap','','+18015550001','','','','iMessage','Inner Circle','','1992-02-29','','','',false,'','2026-01-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00'],
+    ['P-002','HeadsUp Mom','Mom','','+18015550002','','','','iMessage','Close Friends & Family','','03-02','','','',false,'','2027-02-20T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00'],
+    ['P-003','Overdue Pro','Pro','','+18015550003','','pro@example.com','','Gmail','Professional Network','','','','','',false,'','2026-09-01T10:00:00-07:00','gmail','gmail_sync','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00'],
+    ['P-004','Occasional Guy','Occ','','+18015550004','','','','iMessage','Occasional','','','','','',false,'','2025-01-01T10:00:00-07:00','imessage','mac_sync','',false,'2025-01-01T10:00:00-07:00','2025-01-01T10:00:00-07:00'],
+    ['P-005','Muted Person','Muted','','+18015550005','','','','iMessage','Inner Circle','','02-28','','','',true,'','2025-01-01T10:00:00-07:00','imessage','mac_sync','',false,'2025-01-01T10:00:00-07:00','2025-01-01T10:00:00-07:00'],
+  ], 1, 0);
+
+  const counts = ctx.runQueueBuild_(ss, 'script', '', null);
+  assert.strictEqual(counts.birthday, 1);          // P-001 (Feb 29 -> Feb 28 in 2027), not P-005 (muted)
+  assert.strictEqual(counts.birthday_heads_up, 1); // P-002 (Mar 2 is 2 days after Feb 28)
+  assert.strictEqual(counts.overdue, 1);           // P-003 only (P-001 suppressed by birthday, P-004 Occasional never overdue)
+
+  // Rebuild same day is idempotent
+  const counts2 = ctx.runQueueBuild_(ss, 'script', '', null);
+  assert.strictEqual(counts2.birthday + counts2.birthday_heads_up + counts2.overdue, 0);
+});
+
+test('Q-13 & Q-14: Sync key RBAC, sync.lookup privacy, idempotent push_touches, auto-close', () => {
+  const ss = buildTestSheet();
+  const pepper = 'testpepper';
+  const syncKey = 'testsynckey';
+  const ctxInit = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: pepper });
+  const syncHash = ctxInit.sha256Hex_(syncKey + pepper);
+  const ctx = loadAppsScript(ss, {
+    CRM_SHEET_ID: 'TEST_CRM_SHEET',
+    SESSION_PEPPER: pepper,
+    SYNC_KEY_HASH: syncHash
+  }, '2026-12-20T12:00:00-07:00');
+
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-001','Secret Name','Secret','','+18015551111','','a@b.com','','iMessage','Inner Circle','','05-01','wife Ann','Private note','',true,'','2026-12-10T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00']
+  ], 1, 0);
+
+  // RBAC: Sync key forbidden on Camron actions
+  for (const bad of ['today.get', 'contacts.list', 'draft.pull', 'contact.save', 'queue.mark_sent']) {
+    const r = ctx.dispatchApiRequest_({ action: bad, key: syncKey });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.error.code, 'FORBIDDEN');
+  }
+
+  // sync.lookup includes muted contact but returns NO name/notes/birthday
+  const look = ctx.dispatchApiRequest_({ action: 'sync.lookup', key: syncKey });
+  assert.strictEqual(look.ok, true);
+  assert.strictEqual(look.data.contacts.length, 1);
+  assert.strictEqual(look.data.contacts[0].contact_id, 'P-001');
+  assert.strictEqual(look.data.contacts[0].name, undefined);
+  assert.strictEqual(look.data.contacts[0].context_note, undefined);
+
+  // Push touch newer than last_touched_at + older touch (never moves backwards)
+  const push1 = ctx.dispatchApiRequest_({
+    action: 'sync.push_touches',
+    key: syncKey,
+    run_started_at: '2026-12-20T12:00:00-07:00',
+    touches: [
+      { contact_id: 'P-001', touched_at: '2026-12-18T15:30:00-07:00', channel: 'imessage', direction: 'out' },
+      { contact_id: 'P-001', touched_at: '2026-12-01T10:00:00-07:00', channel: 'phone', direction: 'in' }
+    ]
+  });
+  assert.strictEqual(push1.ok, true);
+  assert.strictEqual(push1.data.inserted, 2);
+  assert.strictEqual(ss.getSheetByName('Contacts').getRange(2, 18).getValue(), '2026-12-18T15:30:00-07:00');
+
+  // Re-sync same batch inserts 0
+  const push2 = ctx.dispatchApiRequest_({
+    action: 'sync.push_touches',
+    key: syncKey,
+    touches: [
+      { contact_id: 'P-001', touched_at: '2026-12-18T15:30:00-07:00', channel: 'imessage', direction: 'out' }
+    ]
+  });
+  assert.strictEqual(push2.data.inserted, 0);
+  assert.strictEqual(push2.data.duplicates, 1);
+});
+
+test('Q-15 & Q-16 & OC-3 A: Gmail sync, Calendar sync, and GmailApp.createDraft reuse', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2026-12-20T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-001','Dave','Dave','','','','dave@example.com','','Gmail','Close Friends & Family','','','','','',false,'','','','','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00']
+  ], 1, 0);
+
+  // Substring false match (notdave@example.com) rejected; exact match accepted
+  ctx._mock.setGmailQuery('from:dave@example.com', [{
+    getMessages: () => [
+      { getFrom: () => 'Fake <notdave@example.com>', getDate: () => new Date('2026-12-19T18:00:00Z') },
+      { getFrom: () => 'Dave <dave@example.com>', getDate: () => new Date('2026-12-18T18:00:00Z') }
+    ]
+  }]);
+  const gRes = ctx.runGmailSync_(ss, 'gmail_sync', '');
+  assert.strictEqual(gRes.inserted, 1);
+
+  // Calendar: past event matched; declined & all-day ignored
+  ctx._mock.setCalEvents([
+    { start: { dateTime: '2026-12-19T17:00:00Z' }, end: { dateTime: '2026-12-19T17:30:00Z' }, attendees: [{ self: true, responseStatus: 'accepted' }, { email: 'dave@example.com' }] },
+    { start: { date: '2026-12-19' }, end: { date: '2026-12-20' }, attendees: [{ email: 'dave@example.com' }] },
+    { start: { dateTime: '2026-12-19T15:00:00Z' }, end: { dateTime: '2026-12-19T15:30:00Z' }, attendees: [{ self: true, responseStatus: 'declined' }, { email: 'dave@example.com' }] }
+  ]);
+  const cRes = ctx.runCalendarSync_(ss, 'calendar_sync', '');
+  assert.strictEqual(cRes.inserted, 1);
+
+  // Gmail draft create + reuse
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-001','P-001','overdue','overdue:P-001:2026-12-20','2026-12-20','Gmail','Hello Dave!','Checking in','template','','pending','','2026-12-20T06:00:00-07:00','2026-12-20T06:00:00-07:00','']
+  ], 1, 0);
+  const d1 = ctx.handleQueueGmailDraft_(ss, 'camron:dev', { queue_id: 'Q-001' });
+  assert.strictEqual(d1.reused, false);
+  assert.strictEqual(d1.drafts_url, 'https://mail.google.com/mail/u/0/#drafts');
+  const d2 = ctx.handleQueueGmailDraft_(ss, 'camron:dev', { queue_id: 'Q-001' });
+  assert.strictEqual(d2.reused, true);
+  assert.strictEqual(d2.gmail_draft_id, d1.gmail_draft_id);
+});
+
+test('Q-19 & Q-20: Shortlist push/commit (30-80 guard, Mother/Father Day override) + Today onEdit + 5-day stale', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2026-12-20T12:00:00-07:00');
+  const pushRes = ctx.handleShortlistPush_(ss, 'mac_sync', {
+    candidates: [
+      { name: 'Mom Stewart', phone_raw: '801-555-0001', suggested_tier: 'Inner Circle', apple_contact_id: 'AB-1', interactions_12m: 200, score: 25 },
+      { name: 'Dad Stewart', phone_raw: '801-555-0002', suggested_tier: 'Inner Circle', apple_contact_id: 'AB-2', interactions_12m: 180, score: 24 }
+    ]
+  });
+  assert.strictEqual(pushRes.pushed, 2);
+
+  // Tick Mother's Day on Mom
+  ctx.handleShortlistUpdate_(ss, 'camron:dev', { rows: [{ apple_contact_id: 'AB-1', mothers_day: true, review_note: 'Call Sunday' }] });
+
+  // Without force, <30 rows is refused
+  assert.throws(() => ctx.handleShortlistCommit_(ss, 'camron:dev', { force: false }), /outside 30/);
+
+  // With force=true, commits P-001 and P-002 with mothers_day merged into holiday_override
+  const com = ctx.handleShortlistCommit_(ss, 'camron:dev', { force: true });
+  assert.strictEqual(com.committed, 2);
+  const contacts = ctx.readTable_(ss, 'Contacts', 0);
+  assert.strictEqual(contacts[0].contact_id, 'P-001');
+  assert.ok(contacts[0].holiday_override.includes('mothers_day'));
+  assert.ok(contacts[0].holiday_override.includes('christmas'));
+
+  // Re-commit adds 0
+  const com2 = ctx.handleShortlistCommit_(ss, 'camron:dev', { force: true });
+  assert.strictEqual(com2.committed, 0);
+
+  // 5-day stale check (OC-1): 4 days ago = NOT stale, 6 days ago = stale
+  ctx.setConfigKey_(ss, 'last_mac_sync_at', '2026-12-16T12:00:00-07:00');
+  let calc1 = ctx.refreshCalc_(ss);
+  assert.strictEqual(calc1.mac_sync_stale, false);
+  ctx.setConfigKey_(ss, 'last_mac_sync_at', '2026-12-14T11:00:00-07:00');
+  let calc2 = ctx.refreshCalc_(ss);
+  assert.strictEqual(calc2.mac_sync_stale, true);
+
+  // Stage 1 Today onEdit checkbox: Logged call closes overdue item
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-999','P-001','overdue','overdue:P-001:2026-12-20','2026-12-20','iMessage','Hey Mom!','','template','','pending','','2026-12-20T06:00:00-07:00','2026-12-20T06:00:00-07:00','']
+  ], 1, 0);
+  ctx.refreshCalc_(ss);
+  const todaySh = ss.getSheetByName('Today');
+  assert.strictEqual(todaySh.getRange(5, 1).getValue(), 'Q-999');
+  // Simulate ticking col 8 (logged_call) on row 5
+  ctx.onPersonalCrmEdit({ range: todaySh.getRange(5, 8), value: 'TRUE' });
+  const qAfter = ctx.readTable_(ss, 'DraftQueue', 0).find(r => r.queue_id === 'Q-999');
+  assert.strictEqual(qAfter.status, 'sent');
+  assert.strictEqual(qAfter.closed_reason, 'logged_touch');
+});
+
+console.log(`
+Total JS tests passed: ${passed}`);

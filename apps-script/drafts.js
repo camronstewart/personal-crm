@@ -1,0 +1,201 @@
+/**
+ * Personal CRM API — Warm template rendering (OC-2 A), Gmail draft creation (OC-3 A),
+ * and optional Stage 2.5 drafting-bot endpoints.
+ * ZERO outgoing dispatch methods exist anywhere in this codebase.
+ */
+
+function contactNumber_(contactId) {
+  var m = /(\d+)$/.exec(String(contactId || ''));
+  return m ? Number(m[1]) : 1;
+}
+
+function computeAge_(birthday, year) {
+  if (!birthday) return '';
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(birthday).trim());
+  if (!m) return '';
+  var by = Number(m[1]);
+  if (by < 1900 || by > year) return '';
+  return String(year - by);
+}
+
+function renderTemplate_(text, vars) {
+  if (!text) return '';
+  var out = String(text);
+  var first = String(vars.first || '').trim();
+  var spouseKids = String(vars.spouse_kids || '').trim();
+  var context = String(vars.context || '').trim();
+  var holiday = String(vars.holiday || '').trim();
+  var age = String(vars.age || '').trim();
+
+  if (spouseKids) {
+    out = out.replace(/\{spouse_kids_with\}/g, ' and ' + spouseKids);
+    out = out.replace(/\{spouse_kids\}/g, spouseKids);
+  } else {
+    out = out.replace(/\{spouse_kids_with\}/g, '');
+    out = out.replace(/how are \{spouse_kids\} doing\?/gi, 'how are you doing?');
+    out = out.replace(/\{spouse_kids\}/g, 'things');
+  }
+
+  out = out.replace(/\{first\}/g, first);
+  out = out.replace(/\{context\}/g, context);
+  out = out.replace(/\{holiday\}/g, holiday);
+  out = out.replace(/\{age\}/g, age);
+
+  // Clean up any stray punctuation if first name was somehow blank
+  out = out.replace(/,\s*!/g, '!').replace(/\s{2,}/g, ' ').replace(/\s+([,!?\.])/g, '$1').trim();
+  return out;
+}
+
+function buildTemplateDraft_(templates, contact, triggerType, channel, year, holidayLabel) {
+  var matches = [];
+  for (var i = 0; i < templates.length; i++) {
+    var t = templates[i];
+    if (!toBool_(t.active)) continue;
+    if (t.trigger_type === triggerType && t.channel === channel) {
+      matches.push(t);
+    }
+  }
+  matches.sort(function(a, b) { return Number(a.variant) - Number(b.variant); });
+
+  var chosen = null;
+  if (matches.length > 0) {
+    var idx = (Number(year) + contactNumber_(contact.contact_id)) % matches.length;
+    chosen = matches[idx];
+  }
+
+  var vars = {
+    first: contact.first_name || String(contact.name || '').split(/\s+/)[0] || '',
+    spouse_kids: contact.spouse_kids || '',
+    context: contact.context_note || '',
+    holiday: holidayLabel || '',
+    age: computeAge_(contact.birthday, Number(year))
+  };
+
+  if (!chosen) {
+    var fallback = 'Hey ' + vars.first + ', hope you are doing well!';
+    return { text: fallback.replace(/\s+/g, ' ').trim(), subject: channel === 'Gmail' ? 'Checking in' : '' };
+  }
+
+  return {
+    text: renderTemplate_(chosen.text, vars),
+    subject: channel === 'Gmail' ? renderTemplate_(chosen.subject || 'Checking in', vars) : ''
+  };
+}
+
+/**
+ * OC-3 Option A: Creates or reuses a Gmail draft (NEVER dispatches email).
+ */
+function handleQueueGmailDraft_(ss, actor, req) {
+  if (!req.queue_id) throw makeError_('VALIDATION', 'queue_id required');
+  var qSh = getTab_(ss, 'DraftQueue');
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  var q = null;
+  for (var i = 0; i < qRows.length; i++) {
+    if (qRows[i].queue_id === req.queue_id) { q = qRows[i]; break; }
+  }
+  if (!q) throw makeError_('NOT_FOUND', 'Queue item not found: ' + req.queue_id);
+
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var c = null;
+  for (var j = 0; j < contacts.length; j++) {
+    if (contacts[j].contact_id === q.contact_id) { c = contacts[j]; break; }
+  }
+  if (!c || !c.email) throw makeError_('VALIDATION', 'Contact has no email address');
+
+  var subject = String(q.draft_subject || 'Checking in');
+  var body = String(q.draft_text || '');
+  var draftId = String(q.gmail_draft_id || '');
+  var reused = false;
+
+  if (draftId) {
+    try {
+      var existingDraft = GmailApp.getDraft(draftId);
+      if (existingDraft) {
+        existingDraft.update(c.email, subject, body);
+        reused = true;
+      } else {
+        draftId = '';
+      }
+    } catch (e) {
+      draftId = '';
+    }
+  }
+
+  if (!draftId) {
+    var created = GmailApp.createDraft(c.email, subject, body);
+    draftId = created.getId();
+  }
+
+  var nowIso = formatIsoMt_(nowDate_());
+  qSh.getRange(q._row, 10, 1, 2).setValues([[draftId, 'opened']]);
+  qSh.getRange(q._row, 14).setValue(nowIso);
+
+  var res = {
+    queue_id: q.queue_id,
+    gmail_draft_id: draftId,
+    reused: reused,
+    drafts_url: 'https://mail.google.com/mail/u/0/#drafts',
+    copy_fallback: { to: c.email, subject: subject, body: body }
+  };
+  writeAudit_(ss, actor, 'queue.gmail_draft', req.request_id || '', 'queue', q.queue_id, { status: q.status }, res, 'ok');
+  return res;
+}
+
+function handleDraftPull_(ss) {
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var config = readConfigMap_(ss);
+  var byId = {};
+  for (var i = 0; i < contacts.length; i++) byId[contacts[i].contact_id] = contacts[i];
+
+  var items = [];
+  for (var j = 0; j < qRows.length; j++) {
+    var q = qRows[j];
+    if (q.status !== 'pending' || q.draft_source === 'manual') continue;
+    var c = byId[q.contact_id];
+    if (!c) continue;
+    // Privacy: no phone numbers or emails exposed to draft bot
+    items.push({
+      queue_id: q.queue_id,
+      first_name: c.first_name,
+      tier: c.tier,
+      trigger_type: q.trigger_type,
+      channel: q.channel,
+      spouse_kids: c.spouse_kids,
+      context_note: c.context_note,
+      current_draft_text: q.draft_text,
+      current_draft_subject: q.draft_subject
+    });
+  }
+  return { voice_notes: config.voice_notes || '', items: items };
+}
+
+function handleDraftPropose_(ss, actor, req) {
+  var proposals = Array.isArray(req.items) ? req.items : [];
+  var qSh = getTab_(ss, 'DraftQueue');
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  var byQid = {};
+  for (var i = 0; i < qRows.length; i++) byQid[qRows[i].queue_id] = qRows[i];
+
+  var updated = 0;
+  var skipped = 0;
+  var nowIso = formatIsoMt_(nowDate_());
+
+  for (var j = 0; j < proposals.length; j++) {
+    var p = proposals[j];
+    var q = byQid[p.queue_id];
+    if (!q || q.status !== 'pending' || q.draft_source === 'manual' || !p.draft_text) {
+      skipped++;
+      continue;
+    }
+    var newText = String(p.draft_text).trim();
+    var newSubj = p.draft_subject !== undefined ? String(p.draft_subject).trim() : q.draft_subject;
+    qSh.getRange(q._row, 7, 1, 3).setValues([[newText, newSubj, 'ai_bot']]);
+    qSh.getRange(q._row, 14).setValue(nowIso);
+    updated++;
+  }
+
+  var res = { updated: updated, skipped: skipped };
+  writeAudit_(ss, actor, 'draft.propose', req.request_id || '', 'draft_batch', 'draft_bot', null, res, 'ok');
+  return res;
+}

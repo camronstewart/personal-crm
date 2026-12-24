@@ -1,0 +1,1452 @@
+/* Personal CRM — Stage 2 iPhone-first PWA */
+(function () {
+  "use strict";
+
+  const API = window.CrmApi;
+  const appEl = document.getElementById("app");
+  const toastRoot = document.getElementById("toast-root");
+  const modalRoot = document.getElementById("modal-root");
+
+  const TIERS = [
+    { value: "Inner Circle", short: "Inner" },
+    { value: "Close Friends & Family", short: "Close" },
+    { value: "Professional Network", short: "Pro" },
+    { value: "Occasional", short: "Occ" }
+  ];
+
+  const HOLIDAY_OPTIONS = [
+    { key: "christmas", label: "Christmas" },
+    { key: "new_years", label: "New Year's" },
+    { key: "thanksgiving", label: "Thanksgiving" },
+    { key: "easter", label: "Easter" },
+    { key: "mothers_day", label: "Mother's Day" },
+    { key: "fathers_day", label: "Father's Day" }
+  ];
+
+  const state = {
+    tab: "today", // today | contacts | log | settings
+    authError: "",
+    authBusy: false,
+    today: { items: [], summary: {}, loading: false, loaded: false, error: "" },
+    editingQueueId: null,
+    draftEditText: "",
+    draftEditSubject: "",
+    contacts: { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false },
+    quickLog: { selected: null, q: "", note: "", busy: false },
+    settings: { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false },
+    savePill: { status: "idle", text: "", retryFn: null }, // idle | saving | saved | error
+    toastTimer: null
+  };
+
+  /* ---------- Utilities ---------- */
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatMtDate(dateObj) {
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Denver",
+        weekday: "short",
+        month: "short",
+        day: "numeric"
+      }).format(dateObj || new Date());
+    } catch (_) {
+      return new Date().toDateString();
+    }
+  }
+
+  function shortSyncTime(iso) {
+    if (!iso) return "not synced";
+    const s = String(iso);
+    const m = /^d{4}-(d{2}-d{2})T(d{2}:d{2})/.exec(s);
+    if (m) return m[1] + " " + m[2];
+    return s.slice(0, 16).replace("T", " ");
+  }
+
+  function shortTier(tier) {
+    const found = TIERS.find((t) => t.value === tier);
+    return found ? found.short : (tier || "");
+  }
+
+  function defaultDeviceLabel() {
+    const ua = navigator.userAgent || "";
+    if (/iPhone/i.test(ua)) return "iPhone";
+    if (/iPad/i.test(ua)) return "iPad";
+    if (/Macintosh/i.test(ua)) return "Mac";
+    return "Web browser";
+  }
+
+  function buildSmsUrl(phoneE164, draftText) {
+    const cleanPhone = String(phoneE164 || "").replace(/[^d+]/g, "");
+    const body = encodeURIComponent(String(draftText || ""));
+    return "sms:" + cleanPhone + "&body=" + body;
+  }
+
+  async function copyToClipboard(text) {
+    const str = String(text || "");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (!ok) throw new Error("Copy failed");
+    return true;
+  }
+
+  function setSavePill(status, text, retryFn) {
+    state.savePill = { status, text: text || "", retryFn: retryFn || null };
+    const pillEl = document.getElementById("save-pill-slot");
+    if (pillEl) pillEl.innerHTML = renderSavePillHtml();
+    if (status === "saved") {
+      window.setTimeout(() => {
+        if (state.savePill.status === "saved") {
+          state.savePill = { status: "idle", text: "", retryFn: null };
+          const el = document.getElementById("save-pill-slot");
+          if (el) el.innerHTML = "";
+        }
+      }, 2400);
+    }
+  }
+
+  function showToast(message, undoFn) {
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    toastRoot.innerHTML = "";
+    const div = document.createElement("div");
+    div.className = "toast";
+    div.innerHTML =
+      "<span>" + esc(message) + "</span>" +
+      (undoFn ? '<button type="button" class="toast-action" id="toast-undo-btn">Undo</button>' : "");
+    toastRoot.appendChild(div);
+    if (undoFn) {
+      const btn = document.getElementById("toast-undo-btn");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          toastRoot.innerHTML = "";
+          if (state.toastTimer) clearTimeout(state.toastTimer);
+          undoFn();
+        });
+      }
+    }
+    state.toastTimer = window.setTimeout(() => {
+      toastRoot.innerHTML = "";
+    }, undoFn ? 10000 : 3500);
+  }
+
+  function closeModal() {
+    modalRoot.classList.remove("is-open");
+    modalRoot.setAttribute("aria-hidden", "true");
+    modalRoot.innerHTML = "";
+  }
+
+  function openSheetModal(title, bodyHtml, onMount) {
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop" id="modal-backdrop">' +
+        '<div class="sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="sheet-title">' +
+          '<div class="sheet-header">' +
+            '<h2 id="sheet-title">' + esc(title) + "</h2>" +
+            '<button type="button" class="btn-icon" id="sheet-close-btn" aria-label="Close">' +
+              svgClose() +
+            "</button>" +
+          "</div>" +
+          '<div class="sheet-body" id="sheet-body">' + bodyHtml + "</div>" +
+        "</div>" +
+      "</div>";
+    modalRoot.classList.add("is-open");
+    modalRoot.setAttribute("aria-hidden", "false");
+
+    const closeBtn = document.getElementById("sheet-close-btn");
+    const backdrop = document.getElementById("modal-backdrop");
+    if (closeBtn) closeBtn.addEventListener("click", closeModal);
+    if (backdrop) {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) closeModal();
+      });
+    }
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        document.removeEventListener("keydown", onKey);
+        closeModal();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    if (typeof onMount === "function") {
+      onMount(document.getElementById("sheet-body"));
+    }
+  }
+
+  /* ---------- Inline SVG Icons (consistent 20px stroke) ---------- */
+  function svgToday() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M9 16l2 2 4-4"/></svg>';
+  }
+  function svgContacts() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+  }
+  function svgLog() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>';
+  }
+  function svgSettings() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  }
+  function svgRefresh() {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
+  }
+  function svgSearch() {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>';
+  }
+  function svgMore() {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/><circle cx="5" cy="12" r="1.5" fill="currentColor"/></svg>';
+  }
+  function svgClose() {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+  }
+
+  /* ---------- Auth Gate (Q-21, Q-22, Q-23) ---------- */
+  API.setAuthInvalidHandler((msg) => {
+    state.today = { items: [], summary: {}, loading: false, loaded: false, error: "" };
+    state.contacts = { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false };
+    state.settings = { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false };
+    state.authError = msg || "Your session expired. Please sign in again.";
+    closeModal();
+    render();
+  });
+
+  function renderAuthScreen() {
+    const cfg = API.getConfig();
+    const hasOAuth = Boolean(cfg.OAUTH_CLIENT_ID && cfg.OAUTH_CLIENT_ID.trim());
+    appEl.innerHTML =
+      '<main class="auth-screen">' +
+        '<div class="auth-card">' +
+          '<div class="auth-brand">' +
+            '<img class="auth-icon" src="./icons/icon-180.png" alt="" width="48" height="48">' +
+            '<div><h1>Personal CRM</h1></div>' +
+          "</div>" +
+          '<p class="auth-sub">Sign in to view your private reminders and log touches. No contact data is stored on this page while signed out.</p>' +
+          (state.authError ? '<div class="error-banner" role="alert">' + esc(state.authError) + "</div><div style='height:14px'></div>" : "") +
+          (hasOAuth ? '<div id="gsi-button" class="gsi-wrap"></div><div class="auth-divider">or sign in with a pairing code</div>' : "") +
+          '<form id="pair-code-form" class="sheet-actions" novalidate>' +
+            '<div class="field">' +
+              '<label for="pair-code-input">Pairing code</label>' +
+              '<input id="pair-code-input" name="code" type="password" inputmode="text" autocomplete="one-time-code" spellcheck="false" placeholder="Enter one-time code" required>' +
+            "</div>" +
+            '<div class="field">' +
+              '<label for="device-label-input">Device name</label>' +
+              '<input id="device-label-input" name="device_label" type="text" autocomplete="off" value="' + esc(defaultDeviceLabel()) + '">' +
+            "</div>" +
+            '<button type="submit" class="btn btn-primary btn-full" id="pair-submit-btn"' + (state.authBusy ? " disabled" : "") + ">" +
+              (state.authBusy ? "Signing in…" : "Sign in") +
+            "</button>" +
+          "</form>" +
+          (!hasOAuth
+            ? '<p class="auth-note">Google Sign-In will appear automatically once an OAuth Web Client ID is added to Apps Script Properties and <code>config.js</code>.</p>'
+            : "") +
+        "</div>" +
+      "</main>";
+
+    const form = document.getElementById("pair-code-form");
+    if (form) {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const codeInput = document.getElementById("pair-code-input");
+        const labelInput = document.getElementById("device-label-input");
+        const code = codeInput ? codeInput.value.trim() : "";
+        const deviceLabel = (labelInput ? labelInput.value.trim() : "") || defaultDeviceLabel();
+        if (!code) {
+          state.authError = "Enter your pairing code to sign in.";
+          renderAuthScreen();
+          return;
+        }
+        state.authBusy = true;
+        state.authError = "";
+        renderAuthScreen();
+        try {
+          const data = await API.call("auth.code", { code: code, device_label: deviceLabel }, { idempotent: false });
+          API.setSession({ token: data.session, device_id: data.device_id, label: data.label || deviceLabel });
+          state.authBusy = false;
+          state.authError = "";
+          onSignedIn();
+        } catch (err) {
+          state.authBusy = false;
+          state.authError = err.message || "Invalid or expired pairing code.";
+          renderAuthScreen();
+        }
+      });
+    }
+
+    if (hasOAuth) {
+      mountGoogleSignIn(cfg.OAUTH_CLIENT_ID.trim());
+    }
+  }
+
+  function mountGoogleSignIn(clientId) {
+    const initGsi = () => {
+      const target = document.getElementById("gsi-button");
+      if (!target || !window.google || !window.google.accounts || !window.google.accounts.id) return;
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          if (!response || !response.credential) return;
+          state.authBusy = true;
+          state.authError = "";
+          renderAuthScreen();
+          try {
+            const label = defaultDeviceLabel();
+            const data = await API.call("auth.pair", { id_token: response.credential, device_label: label }, { idempotent: false });
+            API.setSession({ token: data.session, device_id: data.device_id, label: data.label || label });
+            state.authBusy = false;
+            onSignedIn();
+          } catch (err) {
+            state.authBusy = false;
+            state.authError = err.message || "Not authorized";
+            renderAuthScreen();
+          }
+        }
+      });
+      window.google.accounts.id.renderButton(target, {
+        theme: "outline",
+        size: "large",
+        shape: "rectangular",
+        width: 300,
+        text: "signin_with"
+      });
+    };
+
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      initGsi();
+      return;
+    }
+    if (!document.getElementById("gsi-script")) {
+      const s = document.createElement("script");
+      s.id = "gsi-script";
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = initGsi;
+      document.head.appendChild(s);
+    }
+  }
+
+  /* ---------- Data Loaders ---------- */
+  function onSignedIn() {
+    state.tab = "today";
+    const cached = API.getTodayCache();
+    if (cached && cached.data) {
+      state.today.items = Array.isArray(cached.data.items) ? cached.data.items : [];
+      state.today.summary = cached.data.summary || {};
+      state.today.loaded = true;
+    }
+    render();
+    refreshToday(false);
+  }
+
+  async function refreshToday(showSpinner) {
+    if (showSpinner) {
+      state.today.loading = true;
+      render();
+    }
+    state.today.error = "";
+    try {
+      const data = await API.call("today.get", {}, { readOnly: true });
+      state.today.items = Array.isArray(data.items) ? data.items : [];
+      state.today.summary = data.summary || {};
+      state.today.loaded = true;
+      state.today.loading = false;
+      API.setTodayCache(data);
+      render();
+    } catch (err) {
+      state.today.loading = false;
+      state.today.error = err.message || "Could not load today's queue.";
+      render();
+    }
+  }
+
+  async function refreshContacts() {
+    state.contacts.loading = true;
+    state.contacts.error = "";
+    render();
+    try {
+      const data = await API.call("contacts.list", {
+        q: state.contacts.q || undefined,
+        tier: state.contacts.tier || undefined,
+        include_muted: state.contacts.includeMuted
+      }, { readOnly: true });
+      state.contacts.list = Array.isArray(data.contacts) ? data.contacts : [];
+      state.contacts.loaded = true;
+      state.contacts.loading = false;
+      render();
+    } catch (err) {
+      state.contacts.loading = false;
+      state.contacts.error = err.message || "Could not load contacts.";
+      render();
+    }
+  }
+
+  async function refreshSettings() {
+    state.settings.loading = true;
+    state.settings.error = "";
+    render();
+    try {
+      const [cfgRes, devRes] = await Promise.all([
+        API.call("config.get", {}, { readOnly: true }),
+        API.call("auth.devices", {}, { readOnly: true })
+      ]);
+      state.settings.config = (cfgRes && cfgRes.config) || {};
+      state.settings.devices = (devRes && devRes.devices) || [];
+      state.settings.loaded = true;
+      state.settings.loading = false;
+      render();
+    } catch (err) {
+      state.settings.loading = false;
+      state.settings.error = err.message || "Could not load settings.";
+      render();
+    }
+  }
+
+  /* ---------- Render Shell ---------- */
+  function renderSavePillHtml() {
+    if (state.savePill.status === "saving") {
+      return '<span class="save-pill is-saving">Saving…</span>';
+    }
+    if (state.savePill.status === "saved") {
+      return '<span class="save-pill is-saved">Saved ✓</span>';
+    }
+    if (state.savePill.status === "error") {
+      return '<span class="save-pill is-error">Failed <button type="button" id="save-retry-btn">Retry</button></span>';
+    }
+    return "";
+  }
+
+  function render() {
+    if (!API.getSession()) {
+      renderAuthScreen();
+      return;
+    }
+
+    const openCount = state.today.items.length;
+    appEl.innerHTML =
+      renderHeader() +
+      '<main class="main-content" id="main-content">' +
+        (state.tab === "today" ? renderTodayTab() : "") +
+        (state.tab === "contacts" ? renderContactsTab() : "") +
+        (state.tab === "log" ? renderQuickLogTab() : "") +
+        (state.tab === "settings" ? renderSettingsTab() : "") +
+      "</main>" +
+      renderBottomNav(openCount);
+
+    bindEvents();
+  }
+
+  function renderHeader() {
+    const sum = state.today.summary || {};
+    const macStale = sum.mac_sync_stale === true || String(sum.mac_sync_stale).toUpperCase() === "TRUE";
+    const macText = sum.last_mac_sync_at
+      ? "Mac " + shortSyncTime(sum.last_mac_sync_at) + (macStale ? " ⚠" : " ✓")
+      : "Mac not synced";
+    const gmailText = sum.last_gmail_sync_at
+      ? "Gmail " + shortSyncTime(sum.last_gmail_sync_at) + " ✓"
+      : "Gmail pending";
+
+    let title = "Today";
+    if (state.tab === "contacts") title = "Contacts";
+    if (state.tab === "log") title = "Log a touch";
+    if (state.tab === "settings") title = "Settings";
+
+    const openCount = state.today.items.length;
+    const countLabel = openCount === 1 ? "1 to reach out" : openCount + " to reach out";
+
+    return (
+      '<header class="top-header">' +
+        '<div class="header-row">' +
+          '<div class="header-title-wrap">' +
+            '<h1 class="header-title">' + esc(title) + "</h1>" +
+            (state.tab === "today" ? '<span class="header-date">' + esc(formatMtDate()) + "</span>" : "") +
+          "</div>" +
+          '<div class="header-actions">' +
+            '<span id="save-pill-slot">' + renderSavePillHtml() + "</span>" +
+            (state.tab === "contacts"
+              ? '<button type="button" class="btn btn-primary" id="add-contact-btn">+ Add</button>'
+              : "") +
+            (state.tab === "today"
+              ? '<button type="button" class="btn-icon" id="refresh-today-btn" aria-label="Refresh today">' + svgRefresh() + "</button>"
+              : "") +
+          "</div>" +
+        "</div>" +
+        (state.tab === "today"
+          ? '<div class="header-meta">' +
+              '<span class="sync-pill tabular' + (macStale ? " is-warn" : "") + '">' +
+                esc(countLabel + " · " + macText + " · " + gmailText) +
+              "</span>" +
+            "</div>"
+          : "") +
+      "</header>"
+    );
+  }
+
+  function renderBottomNav(openCount) {
+    const navItems = [
+      { id: "today", label: "Today", icon: svgToday(), badge: openCount > 0 ? openCount : 0 },
+      { id: "contacts", label: "Contacts", icon: svgContacts(), badge: 0 },
+      { id: "log", label: "Log", icon: svgLog(), badge: 0 },
+      { id: "settings", label: "Settings", icon: svgSettings(), badge: 0 }
+    ];
+    return (
+      '<nav class="bottom-nav" aria-label="Main navigation">' +
+        navItems.map((it) =>
+          '<button type="button" class="nav-btn' + (state.tab === it.id ? " is-active" : "") + '" data-nav="' + it.id + '"' +
+            (state.tab === it.id ? ' aria-current="page"' : "") + ">" +
+            it.icon +
+            "<span>" + esc(it.label) + "</span>" +
+            (it.badge > 0 ? '<span class="nav-badge tabular">' + esc(it.badge > 99 ? "99+" : it.badge) + "</span>" : "") +
+          "</button>"
+        ).join("") +
+      "</nav>"
+    );
+  }
+
+  /* ---------- Today Tab (§9.1) ---------- */
+  function renderTodayTab() {
+    let html = "";
+    if (state.today.error) {
+      html += '<div class="error-banner" role="alert">' + esc(state.today.error) + "</div>";
+    }
+    if (state.today.loading && !state.today.loaded) {
+      return html + '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+    }
+    if (state.today.items.length === 0) {
+      const sum = state.today.summary || {};
+      const nextHol = sum.next_holiday ? "Next holiday: " + sum.next_holiday + "." : "";
+      const b7 = Number(sum.birthdays_next_7d || 0);
+      const bText = b7 > 0 ? (b7 === 1 ? "1 birthday in the next 7 days." : b7 + " birthdays in the next 7 days.") : "";
+      const meta = [bText, nextHol].filter(Boolean).join(" ");
+      return (
+        html +
+        '<section class="empty-state">' +
+          "<h2>All caught up ✓</h2>" +
+          "<p>" + esc(meta || "No birthdays, holidays, or overdue check-ins left for today.") + "</p>" +
+          '<button type="button" class="btn btn-secondary" id="empty-build-queue-btn">Build queue now</button>' +
+        "</section>"
+      );
+    }
+
+    return html + state.today.items.map(renderQueueCard).join("");
+  }
+
+  function renderQueueCard(item) {
+    const qid = esc(item.queue_id);
+    const isOpened = item.status === "opened";
+    const isEditing = state.editingQueueId === item.queue_id;
+    const isImessage = item.channel === "iMessage" && Boolean(item.phone_e164);
+
+    let badgeClass = "trigger-badge";
+    if (item.trigger_type === "birthday" || item.trigger_type === "birthday_heads_up") badgeClass += " is-birthday";
+    else if (item.trigger_type === "holiday") badgeClass += " is-holiday";
+    else if (item.trigger_type === "overdue") badgeClass += " is-overdue";
+
+    let badgeText = item.badge || "⏰ Overdue";
+    if (item.trigger_type === "overdue" && Number(item.days_overdue) > 0) {
+      badgeText = "⏰ " + item.days_overdue + (Number(item.days_overdue) === 1 ? " day overdue" : " days overdue");
+    }
+
+    const draftSection = isEditing
+      ? '<div class="draft-editor">' +
+          (item.channel === "Gmail"
+            ? '<input type="text" id="draft-subject-input" value="' + esc(state.draftEditSubject) + '" placeholder="Email subject" aria-label="Email subject">'
+            : "") +
+          '<textarea id="draft-text-input" aria-label="Message draft">' + esc(state.draftEditText) + "</textarea>" +
+          '<div class="draft-editor-actions">' +
+            '<button type="button" class="btn btn-secondary" data-action="cancel-edit" data-qid="' + qid + '">Cancel</button>' +
+            '<button type="button" class="btn btn-primary" data-action="save-edit" data-qid="' + qid + '">Save draft</button>' +
+          "</div>" +
+        "</div>"
+      : '<button type="button" class="draft-box" data-action="start-edit" data-qid="' + qid + '" aria-label="Tap to edit draft for ' + esc(item.name) + '">' +
+          (item.channel === "Gmail" && item.draft_subject
+            ? '<span class="draft-subject-line">Subject: ' + esc(item.draft_subject) + "</span>"
+            : "") +
+          '<span class="draft-text-preview">' + esc(item.draft_text || "(Tap to write a note)") + "</span>" +
+          '<span class="draft-tap-hint">Tap to edit draft</span>' +
+        "</button>";
+
+    const primaryAction = isOpened
+      ? '<p class="opened-hint">Opened — did you send it?</p>' +
+        '<div class="opened-bar">' +
+          '<button type="button" class="btn btn-primary" data-action="mark-sent" data-qid="' + qid + '">✓ Mark sent</button>' +
+          '<button type="button" class="btn btn-outline" data-action="not-sent" data-qid="' + qid + '">Not sent yet</button>' +
+        "</div>"
+      : (isImessage
+          ? '<button type="button" class="btn btn-primary btn-full" data-action="open-imessage" data-qid="' + qid + '">Open in iMessage</button>'
+          : '<button type="button" class="btn btn-primary btn-full" data-action="open-gmail" data-qid="' + qid + '">Open Gmail draft</button>');
+
+    return (
+      '<article class="queue-card' + (isOpened ? " is-opened" : "") + '" data-qid="' + qid + '">' +
+        '<div class="card-top">' +
+          '<span class="' + badgeClass + '">' + esc(badgeText) + "</span>" +
+          '<span class="header-date">' + esc(item.channel || "") + "</span>" +
+        "</div>" +
+        "<div>" +
+          '<h2 class="card-contact-name">' + esc(item.name) + "</h2>" +
+          (item.context_note ? '<p class="card-context">' + esc(item.context_note) + "</p>" : "") +
+        "</div>" +
+        draftSection +
+        primaryAction +
+        '<div class="touch-row">' +
+          '<button type="button" class="btn btn-secondary" data-action="log-call" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">📞 Logged call</button>' +
+          '<button type="button" class="btn btn-secondary" data-action="log-inperson" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">🤝 Saw in person</button>' +
+        "</div>" +
+        '<div class="card-footer">' +
+          '<div class="snooze-group">' +
+            '<button type="button" class="btn-link" data-action="snooze-1w" data-qid="' + qid + '">Snooze 1w</button>' +
+            '<button type="button" class="btn-link" data-action="snooze-1m" data-qid="' + qid + '">1m</button>' +
+          "</div>" +
+          '<button type="button" class="btn-link" data-action="more-menu" data-qid="' + qid + '" aria-label="More options for ' + esc(item.name) + '">' + svgMore() + "</button>" +
+        "</div>" +
+      "</article>"
+    );
+  }
+
+  /* ---------- Contacts Tab (§9.2) ---------- */
+  function renderContactsTab() {
+    const tierChips = [{ value: "", short: "All" }].concat(TIERS);
+    const list = state.contacts.list;
+
+    let body = "";
+    if (state.contacts.error) {
+      body += '<div class="error-banner" role="alert">' + esc(state.contacts.error) + "</div>";
+    }
+    if (state.contacts.loading && !state.contacts.loaded) {
+      body += '<div class="skeleton"></div><div class="skeleton"></div>';
+    } else if (list.length === 0) {
+      body += '<div class="empty-state"><h2>No contacts match</h2><p>Try clearing your search or tier filter, or add someone new.</p></div>';
+    } else {
+      body +=
+        '<div class="contact-list">' +
+          list.map((c) => {
+            const daysText = c.last_touched_at ? (c.days_since + " d ago") : "no touch yet";
+            const statusText = c.muted
+              ? "muted 🔕"
+              : (c.overdue ? (c.days_since + " d ⏰") : daysText);
+            return (
+              '<button type="button" class="contact-row" data-open-contact="' + esc(c.contact_id) + '">' +
+                '<div class="contact-row-main">' +
+                  '<div class="contact-row-name">' + esc(c.name) + "</div>" +
+                  '<div class="contact-row-sub">' + esc(shortTier(c.tier) + (c.preferred_channel ? " · " + c.preferred_channel : "")) + "</div>" +
+                "</div>" +
+                '<div class="contact-row-status tabular' + (c.overdue && !c.muted ? " is-overdue" : "") + '">' + esc(statusText) + "</div>" +
+              "</button>"
+            );
+          }).join("") +
+        "</div>";
+    }
+
+    return (
+      '<div class="search-bar">' +
+        '<span class="search-icon">' + svgSearch() + "</span>" +
+        '<input type="search" id="contacts-search-input" value="' + esc(state.contacts.q) + '" placeholder="Search name, note, phone, email" aria-label="Search contacts">' +
+      "</div>" +
+      '<div class="chip-row" role="group" aria-label="Filter by tier">' +
+        tierChips.map((t) =>
+          '<button type="button" class="chip' + (state.contacts.tier === t.value ? " is-active" : "") + '" data-tier="' + esc(t.value) + '">' + esc(t.short) + "</button>"
+        ).join("") +
+      "</div>" +
+      '<div class="toggle-row">' +
+        '<label class="checkbox-label">' +
+          '<input type="checkbox" id="show-muted-checkbox"' + (state.contacts.includeMuted ? " checked" : "") + ">" +
+          "<span>Show muted</span>" +
+        "</label>" +
+        '<span class="header-date tabular">' + esc(list.length + (list.length === 1 ? " contact" : " contacts")) + "</span>" +
+      "</div>" +
+      body
+    );
+  }
+
+  /* ---------- Quick Log Tab (§9.3) ---------- */
+  function renderQuickLogTab() {
+    const recents = API.getRecentContacts();
+    const q = state.quickLog.q.trim().toLowerCase();
+    const sourceList = state.contacts.list;
+    const matches = q
+      ? sourceList.filter((c) => (c.name + " " + (c.context_note || "")).toLowerCase().includes(q)).slice(0, 8)
+      : sourceList.slice(0, 6);
+
+    const sel = state.quickLog.selected;
+
+    return (
+      '<section class="section-card">' +
+        '<div class="search-bar">' +
+          '<span class="search-icon">' + svgSearch() + "</span>" +
+          '<input type="search" id="log-search-input" value="' + esc(state.quickLog.q) + '" placeholder="Search contact to log" aria-label="Search contact to log">' +
+        "</div>" +
+        (recents.length > 0 && !q
+          ? '<div><div class="field-hint" style="margin-bottom:8px">Recent</div>' +
+              '<div class="recent-chips">' +
+                recents.map((r) =>
+                  '<button type="button" class="chip' + (sel && sel.contact_id === r.contact_id ? " is-active" : "") + '" data-pick-log-cid="' + esc(r.contact_id) + '" data-pick-log-name="' + esc(r.name) + '">' + esc(r.name) + "</button>"
+                ).join("") +
+              "</div>" +
+            "</div>"
+          : "") +
+        (matches.length > 0
+          ? '<div class="contact-list">' +
+              matches.map((c) =>
+                '<button type="button" class="contact-row" data-pick-log-cid="' + esc(c.contact_id) + '" data-pick-log-name="' + esc(c.name) + '">' +
+                  '<div class="contact-row-main"><div class="contact-row-name">' + esc(c.name) + '</div><div class="contact-row-sub">' + esc(shortTier(c.tier)) + "</div></div>" +
+                  '<div class="contact-row-status">' + (sel && sel.contact_id === c.contact_id ? "Selected ✓" : "Select") + "</div>" +
+                "</button>"
+              ).join("") +
+            "</div>"
+          : (!state.contacts.loaded ? '<p class="field-hint">Loading contacts…</p>' : '<p class="field-hint">No matching contacts.</p>')) +
+      "</section>" +
+      '<section class="section-card">' +
+        (sel
+          ? '<div class="selected-banner"><span>' + esc(sel.name) + '</span><button type="button" class="btn-link" id="clear-log-pick-btn">Change</button></div>'
+          : '<p class="field-hint" style="margin:0">Pick a contact above, then tap Call or In person.</p>') +
+        '<div class="field">' +
+          '<label for="log-note-input">Note (optional)</label>' +
+          '<input id="log-note-input" type="text" maxlength="240" value="' + esc(state.quickLog.note) + '" placeholder="e.g., Caught up over lunch">' +
+        "</div>" +
+        '<div class="touch-row">' +
+          '<button type="button" class="btn btn-primary" id="quick-log-call-btn"' + (!sel || state.quickLog.busy ? " disabled" : "") + ">📞 Logged call</button>" +
+          '<button type="button" class="btn btn-primary" id="quick-log-inperson-btn"' + (!sel || state.quickLog.busy ? " disabled" : "") + ">🤝 Saw in person</button>" +
+        "</div>" +
+      "</section>"
+    );
+  }
+
+  /* ---------- Settings Tab (§9.4) ---------- */
+  function renderSettingsTab() {
+    if (state.settings.loading && !state.settings.loaded) {
+      return '<div class="skeleton"></div><div class="skeleton"></div>';
+    }
+    const cfg = state.settings.config || {};
+    const sum = state.today.summary || {};
+    const calEnabled = String(cfg.calendar_match_enabled || "TRUE").toUpperCase() !== "FALSE";
+    const macStale = sum.mac_sync_stale === true || String(sum.mac_sync_stale).toUpperCase() === "TRUE";
+    const currentSess = API.getSession();
+
+    return (
+      (state.settings.error ? '<div class="error-banner" role="alert">' + esc(state.settings.error) + "</div>" : "") +
+      '<form id="settings-form" class="section-card">' +
+        '<h2 class="section-title">Cadences & reminders</h2>' +
+        '<div class="setting-row"><label for="cfg-inner">Inner Circle (days)</label><input id="cfg-inner" class="setting-input-sm tabular" type="number" min="1" max="365" value="' + esc(cfg.cadence_inner_circle || "30") + '"></div>' +
+        '<div class="setting-row"><label for="cfg-close">Close Friends & Family (days)</label><input id="cfg-close" class="setting-input-sm tabular" type="number" min="1" max="365" value="' + esc(cfg.cadence_close || "75") + '"></div>' +
+        '<div class="setting-row"><label for="cfg-pro">Professional Network (days)</label><input id="cfg-pro" class="setting-input-sm tabular" type="number" min="1" max="730" value="' + esc(cfg.cadence_professional || "120") + '"></div>' +
+        '<div class="setting-row"><label for="cfg-bday">Birthday heads-up (days)</label><input id="cfg-bday" class="setting-input-sm tabular" type="number" min="0" max="14" value="' + esc(cfg.birthday_headsup_days || "2") + '"></div>' +
+        '<label class="checkbox-label"><input type="checkbox" id="cfg-cal-match"' + (calEnabled ? " checked" : "") + "><span>Match past Calendar meetings as touches</span></label>" +
+        '<button type="submit" class="btn btn-primary btn-full"' + (state.settings.saving ? " disabled" : "") + ">" + (state.settings.saving ? "Saving…" : "Save settings") + "</button>" +
+      "</form>" +
+      '<section class="section-card">' +
+        '<h2 class="section-title">Holidays</h2>' +
+        '<p class="field-hint" style="margin:0">' +
+          esc(sum.next_holiday ? ("Next enabled holiday: " + sum.next_holiday + ".") : "Holidays 2026–2035 are scheduled automatically.") +
+          " Per-contact holiday overrides (Default, ALL, NONE, or custom picks) can be changed in each contact's editor." +
+        "</p>" +
+      "</section>" +
+      '<section class="section-card">' +
+        '<h2 class="section-title">Sync health</h2>' +
+        '<div class="health-line"><span>Mac (iMessage & Calls)</span><strong class="tabular">' + esc(shortSyncTime(cfg.last_mac_sync_at || sum.last_mac_sync_at) + (macStale ? " ⚠" : " ✓")) + "</strong></div>" +
+        '<div class="health-line"><span>Gmail</span><strong class="tabular">' + esc(shortSyncTime(cfg.last_gmail_sync_at || sum.last_gmail_sync_at)) + "</strong></div>" +
+        '<div class="health-line"><span>Calendar</span><strong class="tabular">' + esc(shortSyncTime(cfg.last_cal_sync_at || sum.last_cal_sync_at)) + "</strong></div>" +
+        '<div class="touch-row">' +
+          '<button type="button" class="btn btn-secondary" id="run-google-sync-btn"' + (state.settings.syncBusy ? " disabled" : "") + ">Refresh Gmail & Cal</button>" +
+          '<button type="button" class="btn btn-secondary" id="run-queue-build-btn"' + (state.settings.syncBusy ? " disabled" : "") + ">Build queue now</button>" +
+        "</div>" +
+      "</section>" +
+      '<section class="section-card">' +
+        '<h2 class="section-title">Signed-in devices</h2>' +
+        (state.settings.devices.length === 0
+          ? '<p class="field-hint" style="margin:0">No active device sessions found.</p>'
+          : state.settings.devices.map((d) => {
+              const isCurrent = currentSess && currentSess.device_id === d.device_id;
+              return (
+                '<div class="device-row">' +
+                  '<div class="device-meta">' +
+                    '<div class="device-name">' + esc(d.label || d.device_id) + (isCurrent ? " (this device)" : "") + "</div>" +
+                    '<div class="device-sub tabular">Last used ' + esc(shortSyncTime(d.last_used_at)) + "</div>" +
+                  "</div>" +
+                  '<button type="button" class="btn btn-danger" data-revoke-device="' + esc(d.device_id) + '">Revoke</button>' +
+                "</div>"
+              );
+            }).join("")) +
+        '<button type="button" class="btn btn-outline btn-full" id="sign-out-btn">Sign out</button>' +
+      "</section>"
+    );
+  }
+
+  /* ---------- Actions ---------- */
+  async function runActionWithStatus(fn, retryLabel) {
+    setSavePill("saving", "Saving…");
+    try {
+      const res = await fn();
+      setSavePill("saved", "Saved ✓");
+      return res;
+    } catch (err) {
+      setSavePill("error", retryLabel || "Retry", () => runActionWithStatus(fn, retryLabel));
+      showToast(err.message || "Action failed. Tap Retry.");
+      throw err;
+    }
+  }
+
+  function findTodayItem(qid) {
+    return state.today.items.find((i) => i.queue_id === qid);
+  }
+
+  function handleOpenImessage(qid) {
+    const item = findTodayItem(qid);
+    if (!item || !item.phone_e164) {
+      showToast("No phone number on file for this contact.");
+      return;
+    }
+    const smsUrl = buildSmsUrl(item.phone_e164, item.draft_text || "");
+    // Optimistically switch card to opened so when Camron returns from Messages, Mark sent is ready
+    item.status = "opened";
+    render();
+    // Fire queue.opened non-blocking with keepalive so iOS does not lose the user gesture for sms:
+    API.call("queue.opened", { queue_id: qid }, { keepalive: true }).catch(() => {});
+    window.location.href = smsUrl;
+  }
+
+  async function handleOpenGmailDraft(qid) {
+    const item = findTodayItem(qid);
+    if (!item) return;
+    try {
+      const res = await runActionWithStatus(() => API.call("queue.gmail_draft", { queue_id: qid }));
+      item.status = "opened";
+      render();
+      const draftsUrl = (res && res.drafts_url) || "https://mail.google.com/mail/u/0/#drafts";
+      const fb = (res && res.copy_fallback) || { to: item.email || "", subject: item.draft_subject || "", body: item.draft_text || "" };
+      // Show clear action sheet with direct link + copy fallback (works reliably in iOS standalone PWA)
+      openSheetModal(
+        "Gmail draft ready",
+        '<p class="field-hint" style="margin:0">' + esc(res && res.reused ? "Updated your existing Gmail draft." : "Saved a new draft in your Gmail Drafts folder. Nothing has been sent.") + "</p>" +
+        '<a class="btn btn-primary btn-full" href="' + esc(draftsUrl) + '" target="_blank" rel="noopener noreferrer">Open Gmail Drafts</a>' +
+        '<button type="button" class="btn btn-secondary btn-full" id="copy-gmail-fallback-btn">Copy email text</button>',
+        (body) => {
+          const cp = body.querySelector("#copy-gmail-fallback-btn");
+          if (cp) {
+            cp.addEventListener("click", async () => {
+              const txt = "To: " + fb.to + "\nSubject: " + fb.subject + "\n\n" + fb.body;
+              await copyToClipboard(txt);
+              showToast("Copied email draft");
+            });
+          }
+        }
+      );
+    } catch (_) {}
+  }
+
+  async function handleQueueResolution(action, payload, label, undoable) {
+    const qid = payload.queue_id;
+    try {
+      await runActionWithStatus(() => API.call(action, payload));
+      state.today.items = state.today.items.filter((i) => i.queue_id !== qid);
+      render();
+      showToast(label, undoable ? async () => {
+        try {
+          await runActionWithStatus(() => API.call("queue.undo", { queue_id: qid }));
+          await refreshToday(false);
+          showToast("Restored to Today");
+        } catch (_) {}
+      } : null);
+      refreshToday(false);
+    } catch (_) {}
+  }
+
+  async function handleQuickTouch(contactId, contactName, kind, note) {
+    try {
+      await runActionWithStatus(() => API.call("touch.log", {
+        contact_id: contactId,
+        kind: kind,
+        note: note || ""
+      }));
+      API.pushRecentContact({ contact_id: contactId, name: contactName });
+      showToast((kind === "in_person" ? "Logged in-person touch" : "Logged call") + " for " + contactName);
+      refreshToday(false);
+    } catch (_) {}
+  }
+
+  function openMoreMenu(qid) {
+    const item = findTodayItem(qid);
+    if (!item) return;
+    openSheetModal(
+      item.name,
+      '<div class="sheet-actions">' +
+        '<button type="button" class="btn btn-secondary btn-full" id="menu-copy-btn">Copy draft</button>' +
+        '<button type="button" class="btn btn-secondary btn-full" id="menu-edit-contact-btn">Edit contact</button>' +
+        '<button type="button" class="btn btn-outline btn-full" id="menu-dismiss-btn">Dismiss item</button>' +
+        '<button type="button" class="btn btn-danger btn-full" id="menu-mute-btn">Mute ' + esc(item.name) + "</button>" +
+      "</div>",
+      (body) => {
+        body.querySelector("#menu-copy-btn").addEventListener("click", async () => {
+          await copyToClipboard(item.draft_text || "");
+          closeModal();
+          showToast("Draft copied to clipboard");
+        });
+        body.querySelector("#menu-edit-contact-btn").addEventListener("click", () => {
+          closeModal();
+          openContactEditor(item.contact_id);
+        });
+        body.querySelector("#menu-dismiss-btn").addEventListener("click", () => {
+          closeModal();
+          handleQueueResolution("queue.dismiss", { queue_id: qid }, "Dismissed", true);
+        });
+        body.querySelector("#menu-mute-btn").addEventListener("click", async () => {
+          closeModal();
+          await runActionWithStatus(() => API.call("contact.mute", { contact_id: item.contact_id, muted: true }));
+          state.today.items = state.today.items.filter((i) => i.contact_id !== item.contact_id);
+          render();
+          showToast("Muted " + item.name);
+          refreshToday(false);
+        });
+      }
+    );
+  }
+
+  /* ---------- Contact Editor Modal (§9.2, Q-30) ---------- */
+  function validatePhoneField(val) {
+    const v = String(val || "").trim();
+    if (!v) return "";
+    const digits = v.replace(/D/g, "");
+    if (v.startsWith("+")) {
+      if (digits.length < 8 || digits.length > 15) return "Enter a valid international phone (e.g., +44 20 7946 0958).";
+      return "";
+    }
+    if (digits.length === 10 || (digits.length === 11 && digits.startsWith("1"))) return "";
+    return "Enter a 10-digit US phone or full +country code.";
+  }
+
+  function validateEmailField(val) {
+    const v = String(val || "").trim();
+    if (!v) return "";
+    return /^[^s@]+@[^s@]+.[^s@]+$/.test(v) ? "" : "Enter a valid email address.";
+  }
+
+  function validateBirthdayField(val) {
+    const v = String(val || "").trim();
+    if (!v) return "";
+    return /^(?:d{4}-)?(0[1-9]|1[0-2])-(0[1-9]|[12]d|3[01])$/.test(v) ? "" : "Use YYYY-MM-DD or MM-DD.";
+  }
+
+  async function openContactEditor(contactId) {
+    let contact = {
+      contact_id: "",
+      name: "",
+      first_name: "",
+      phone_raw: "",
+      phone_e164: "",
+      alt_phones_e164: "",
+      email: "",
+      alt_emails: "",
+      preferred_channel: "iMessage",
+      tier: "Close Friends & Family",
+      cadence_days_override: "",
+      birthday: "",
+      spouse_kids: "",
+      context_note: "",
+      holiday_override: "",
+      muted: false
+    };
+    let recentTouches = [];
+
+    if (contactId) {
+      openSheetModal("Loading contact…", '<div class="skeleton"></div>');
+      try {
+        const res = await API.call("contact.get", { contact_id: contactId }, { readOnly: true });
+        if (res && res.contact) contact = res.contact;
+        recentTouches = (res && res.recent_touches) || [];
+      } catch (err) {
+        closeModal();
+        showToast(err.message || "Could not load contact.");
+        return;
+      }
+    }
+
+    const rawOv = String(contact.holiday_override || "").trim();
+    let holMode = "DEFAULT";
+    let holCustomSet = new Set();
+    if (rawOv.toUpperCase() === "ALL") holMode = "ALL";
+    else if (rawOv.toUpperCase() === "NONE") holMode = "NONE";
+    else if (rawOv) {
+      holMode = "CUSTOM";
+      rawOv.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).forEach((k) => holCustomSet.add(k));
+    }
+
+    const formHtml =
+      '<form id="contact-editor-form" class="sheet-actions" novalidate>' +
+        '<div id="ce-error" class="error-banner" style="display:none" role="alert"></div>' +
+        '<div class="field"><label for="ce-name">Full name *</label><input id="ce-name" type="text" required value="' + esc(contact.name) + '"></div>' +
+        '<div class="form-grid-2">' +
+          '<div class="field"><label for="ce-phone">Phone</label><input id="ce-phone" type="tel" inputmode="tel" value="' + esc(contact.phone_raw || contact.phone_e164) + '" placeholder="(801) 555-0142"></div>' +
+          '<div class="field"><label for="ce-channel">Channel</label>' +
+            '<select id="ce-channel">' +
+              '<option value="iMessage"' + (contact.preferred_channel === "iMessage" ? " selected" : "") + '>iMessage</option>' +
+              '<option value="Gmail"' + (contact.preferred_channel === "Gmail" ? " selected" : "") + '>Gmail</option>' +
+            "</select>" +
+          "</div>" +
+        "</div>" +
+        '<div class="field"><label for="ce-alt-phones">Alt phones (comma-separated)</label><input id="ce-alt-phones" type="text" value="' + esc(contact.alt_phones_e164) + '"></div>' +
+        '<div class="field"><label for="ce-email">Email</label><input id="ce-email" type="email" inputmode="email" spellcheck="false" value="' + esc(contact.email) + '"></div>' +
+        '<div class="field"><label for="ce-alt-emails">Alt emails (comma-separated)</label><input id="ce-alt-emails" type="text" spellcheck="false" value="' + esc(contact.alt_emails) + '"></div>' +
+        '<div class="form-grid-2">' +
+          '<div class="field"><label for="ce-tier">Tier</label>' +
+            '<select id="ce-tier">' +
+              TIERS.map((t) => '<option value="' + esc(t.value) + '"' + (contact.tier === t.value ? " selected" : "") + ">" + esc(t.value) + "</option>").join("") +
+            "</select>" +
+          "</div>" +
+          '<div class="field"><label for="ce-cadence">Cadence override (d)</label><input id="ce-cadence" type="number" min="1" max="730" value="' + esc(contact.cadence_days_override) + '" placeholder="Default"></div>' +
+        "</div>" +
+        '<div class="form-grid-2">' +
+          '<div class="field"><label for="ce-birthday">Birthday</label><input id="ce-birthday" type="text" placeholder="YYYY-MM-DD or MM-DD" value="' + esc(contact.birthday) + '"></div>' +
+          '<div class="field"><label for="ce-spouse">Spouse / kids</label><input id="ce-spouse" type="text" value="' + esc(contact.spouse_kids) + '"></div>' +
+        "</div>" +
+        '<div class="field"><label for="ce-note">Context note</label><textarea id="ce-note" placeholder="How you know them, interests, recent life updates…">' + esc(contact.context_note) + "</textarea></div>" +
+        '<div class="field"><label for="ce-hol-mode">Holidays</label>' +
+          '<select id="ce-hol-mode">' +
+            '<option value="DEFAULT"' + (holMode === "DEFAULT" ? " selected" : "") + '>Tier default</option>' +
+            '<option value="ALL"' + (holMode === "ALL" ? " selected" : "") + '>All enabled holidays</option>' +
+            '<option value="NONE"' + (holMode === "NONE" ? " selected" : "") + '>None</option>' +
+            '<option value="CUSTOM"' + (holMode === "CUSTOM" ? " selected" : "") + '>Pick specific holidays…</option>' +
+          "</select>" +
+        "</div>" +
+        '<div id="ce-hol-picks" class="holiday-picks" style="display:' + (holMode === "CUSTOM" ? "grid" : "none") + '">' +
+          HOLIDAY_OPTIONS.map((h) =>
+            '<label class="checkbox-label"><input type="checkbox" name="hol_pick" value="' + esc(h.key) + '"' + (holCustomSet.has(h.key) ? " checked" : "") + "><span>" + esc(h.label) + "</span></label>"
+          ).join("") +
+        "</div>" +
+        '<label class="checkbox-label"><input type="checkbox" id="ce-muted"' + (contact.muted === true || String(contact.muted).toUpperCase() === "TRUE" ? " checked" : "") + "><span>Mute reminders for this contact</span></label>" +
+        '<button type="submit" class="btn btn-primary btn-full" id="ce-save-btn">Save contact</button>' +
+        (contactId
+          ? '<button type="button" class="btn btn-danger btn-full" id="ce-archive-btn">Archive contact</button>'
+          : "") +
+      "</form>" +
+      (contactId
+        ? '<div class="field" style="margin-top:8px">' +
+            "<label>Last 5 touches</label>" +
+            (recentTouches.length === 0
+              ? '<p class="field-hint" style="margin:0">No touches recorded yet.</p>'
+              : '<div class="touch-history-list">' +
+                  recentTouches.map((t) =>
+                    '<div class="touch-history-item">' +
+                      '<span class="tabular">' + esc(shortSyncTime(t.touched_at)) + "</span>" +
+                      "<span>" + esc(t.channel + " · " + t.direction) + "</span>" +
+                    "</div>"
+                  ).join("") +
+                "</div>") +
+          "</div>"
+        : "");
+
+    openSheetModal(contactId ? "Edit contact" : "Add contact", formHtml, (body) => {
+      const holSel = body.querySelector("#ce-hol-mode");
+      const holPicks = body.querySelector("#ce-hol-picks");
+      holSel.addEventListener("change", () => {
+        holPicks.style.display = holSel.value === "CUSTOM" ? "grid" : "none";
+      });
+
+      const form = body.querySelector("#contact-editor-form");
+      const errBox = body.querySelector("#ce-error");
+      const showErr = (msg) => {
+        errBox.textContent = msg;
+        errBox.style.display = "block";
+        errBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        errBox.style.display = "none";
+
+        const name = body.querySelector("#ce-name").value.trim();
+        const phoneRaw = body.querySelector("#ce-phone").value.trim();
+        const altPhones = body.querySelector("#ce-alt-phones").value.trim();
+        const email = body.querySelector("#ce-email").value.trim();
+        const altEmails = body.querySelector("#ce-alt-emails").value.trim();
+        const bday = body.querySelector("#ce-birthday").value.trim();
+
+        if (!name) return showErr("Full name is required.");
+        const phoneErr = validatePhoneField(phoneRaw);
+        if (phoneErr) return showErr(phoneErr);
+        for (const ap of altPhones.split(",").map((s) => s.trim()).filter(Boolean)) {
+          const ae = validatePhoneField(ap);
+          if (ae) return showErr("Alt phone: " + ae);
+        }
+        const emailErr = validateEmailField(email);
+        if (emailErr) return showErr(emailErr);
+        for (const em of altEmails.split(",").map((s) => s.trim()).filter(Boolean)) {
+          const ee = validateEmailField(em);
+          if (ee) return showErr("Alt email: " + ee);
+        }
+        const bErr = validateBirthdayField(bday);
+        if (bErr) return showErr("Birthday: " + bErr);
+
+        let holidayOverride = "";
+        if (holSel.value === "ALL") holidayOverride = "ALL";
+        else if (holSel.value === "NONE") holidayOverride = "NONE";
+        else if (holSel.value === "CUSTOM") {
+          holidayOverride = Array.from(body.querySelectorAll('input[name="hol_pick"]:checked')).map((el) => el.value).join(",");
+        }
+
+        const payload = {
+          contact_id: contactId || undefined,
+          name: name,
+          phone_raw: phoneRaw,
+          phone_e164: phoneRaw,
+          alt_phones_e164: altPhones,
+          email: email,
+          alt_emails: altEmails,
+          preferred_channel: body.querySelector("#ce-channel").value,
+          tier: body.querySelector("#ce-tier").value,
+          cadence_days_override: body.querySelector("#ce-cadence").value.trim(),
+          birthday: bday,
+          spouse_kids: body.querySelector("#ce-spouse").value.trim(),
+          context_note: body.querySelector("#ce-note").value.trim(),
+          holiday_override: holidayOverride,
+          muted: body.querySelector("#ce-muted").checked
+        };
+
+        const saveBtn = body.querySelector("#ce-save-btn");
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving…";
+        try {
+          await runActionWithStatus(() => API.call("contact.save", payload));
+          closeModal();
+          showToast(contactId ? "Contact saved" : "Contact added");
+          if (state.tab === "contacts") refreshContacts();
+          refreshToday(false);
+        } catch (err) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save contact";
+          showErr(err.message || "Could not save contact.");
+        }
+      });
+
+      const archBtn = body.querySelector("#ce-archive-btn");
+      if (archBtn) {
+        archBtn.addEventListener("click", async () => {
+          if (!window.confirm("Archive " + contact.name + "? They will be hidden from Today and Contacts.")) return;
+          archBtn.disabled = true;
+          try {
+            await runActionWithStatus(() => API.call("contact.archive", { contact_id: contactId }));
+            closeModal();
+            showToast("Archived " + contact.name);
+            if (state.tab === "contacts") refreshContacts();
+            refreshToday(false);
+          } catch (_) {
+            archBtn.disabled = false;
+          }
+        });
+      }
+    });
+  }
+
+  /* ---------- Event Binding ---------- */
+  function bindEvents() {
+    // Bottom nav
+    appEl.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.getAttribute("data-nav");
+        if (!next || next === state.tab) return;
+        state.tab = next;
+        state.editingQueueId = null;
+        render();
+        if (next === "today") refreshToday(false);
+        if (next === "contacts" && !state.contacts.loaded) refreshContacts();
+        if (next === "log" && !state.contacts.loaded) refreshContacts();
+        if (next === "settings") refreshSettings();
+      });
+    });
+
+    // Save pill retry
+    const retryBtn = document.getElementById("save-retry-btn");
+    if (retryBtn && state.savePill.retryFn) {
+      retryBtn.addEventListener("click", () => state.savePill.retryFn());
+    }
+
+    // Header actions
+    const refreshBtn = document.getElementById("refresh-today-btn");
+    if (refreshBtn) refreshBtn.addEventListener("click", () => refreshToday(true));
+
+    const addContactBtn = document.getElementById("add-contact-btn");
+    if (addContactBtn) addContactBtn.addEventListener("click", () => openContactEditor(null));
+
+    // Today empty build queue
+    const emptyBuildBtn = document.getElementById("empty-build-queue-btn");
+    if (emptyBuildBtn) {
+      emptyBuildBtn.addEventListener("click", async () => {
+        emptyBuildBtn.disabled = true;
+        try {
+          await runActionWithStatus(() => API.call("queue.build", {}));
+          await refreshToday(true);
+          showToast("Queue refreshed");
+        } catch (_) {
+          emptyBuildBtn.disabled = false;
+        }
+      });
+    }
+
+    // Today card delegated actions
+    appEl.querySelectorAll("[data-action]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const act = el.getAttribute("data-action");
+        const qid = el.getAttribute("data-qid");
+        const cid = el.getAttribute("data-cid");
+        const name = el.getAttribute("data-name");
+
+        if (act === "start-edit") {
+          const item = findTodayItem(qid);
+          if (!item) return;
+          state.editingQueueId = qid;
+          state.draftEditText = item.draft_text || "";
+          state.draftEditSubject = item.draft_subject || "";
+          render();
+          const ta = document.getElementById("draft-text-input");
+          if (ta) ta.focus();
+        } else if (act === "cancel-edit") {
+          state.editingQueueId = null;
+          render();
+        } else if (act === "save-edit") {
+          const ta = document.getElementById("draft-text-input");
+          const subj = document.getElementById("draft-subject-input");
+          const newText = ta ? ta.value.trim() : "";
+          if (!newText) {
+            showToast("Draft cannot be empty.");
+            return;
+          }
+          const payload = { queue_id: qid, draft_text: newText };
+          if (subj) payload.draft_subject = subj.value.trim();
+          await runActionWithStatus(() => API.call("queue.edit_draft", payload));
+          const item = findTodayItem(qid);
+          if (item) {
+            item.draft_text = newText;
+            if (subj) item.draft_subject = subj.value.trim();
+          }
+          state.editingQueueId = null;
+          render();
+        } else if (act === "open-imessage") {
+          handleOpenImessage(qid);
+        } else if (act === "open-gmail") {
+          handleOpenGmailDraft(qid);
+        } else if (act === "mark-sent") {
+          handleQueueResolution("queue.mark_sent", { queue_id: qid }, "Marked sent ✓", true);
+        } else if (act === "not-sent") {
+          const item = findTodayItem(qid);
+          if (item) {
+            item.status = "pending";
+            render();
+          }
+        } else if (act === "log-call") {
+          handleQuickTouch(cid, name, "call", "");
+        } else if (act === "log-inperson") {
+          handleQuickTouch(cid, name, "in_person", "");
+        } else if (act === "snooze-1w") {
+          handleQueueResolution("queue.snooze", { queue_id: qid, period: "1w" }, "Snoozed 1 week", true);
+        } else if (act === "snooze-1m") {
+          handleQueueResolution("queue.snooze", { queue_id: qid, period: "1m" }, "Snoozed 1 month", true);
+        } else if (act === "more-menu") {
+          openMoreMenu(qid);
+        }
+      });
+    });
+
+    // Contacts tab events
+    const searchInput = document.getElementById("contacts-search-input");
+    if (searchInput) {
+      let timer = null;
+      searchInput.addEventListener("input", () => {
+        state.contacts.q = searchInput.value;
+        clearTimeout(timer);
+        timer = setTimeout(() => refreshContacts(), 250);
+      });
+    }
+    appEl.querySelectorAll("[data-tier]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.contacts.tier = chip.getAttribute("data-tier") || "";
+        refreshContacts();
+      });
+    });
+    const mutedBox = document.getElementById("show-muted-checkbox");
+    if (mutedBox) {
+      mutedBox.addEventListener("change", () => {
+        state.contacts.includeMuted = mutedBox.checked;
+        refreshContacts();
+      });
+    }
+    appEl.querySelectorAll("[data-open-contact]").forEach((row) => {
+      row.addEventListener("click", () => openContactEditor(row.getAttribute("data-open-contact")));
+    });
+
+    // Quick Log tab events
+    const logSearch = document.getElementById("log-search-input");
+    if (logSearch) {
+      logSearch.addEventListener("input", () => {
+        state.quickLog.q = logSearch.value;
+        render();
+        const again = document.getElementById("log-search-input");
+        if (again) {
+          again.focus();
+          again.setSelectionRange(again.value.length, again.value.length);
+        }
+      });
+    }
+    const logNote = document.getElementById("log-note-input");
+    if (logNote) {
+      logNote.addEventListener("input", () => { state.quickLog.note = logNote.value; });
+    }
+    appEl.querySelectorAll("[data-pick-log-cid]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.quickLog.selected = {
+          contact_id: el.getAttribute("data-pick-log-cid"),
+          name: el.getAttribute("data-pick-log-name")
+        };
+        render();
+      });
+    });
+    const clearPickBtn = document.getElementById("clear-log-pick-btn");
+    if (clearPickBtn) {
+      clearPickBtn.addEventListener("click", () => {
+        state.quickLog.selected = null;
+        render();
+      });
+    }
+    const qlCall = document.getElementById("quick-log-call-btn");
+    if (qlCall) {
+      qlCall.addEventListener("click", async () => {
+        if (!state.quickLog.selected) return;
+        state.quickLog.busy = true;
+        render();
+        try {
+          await handleQuickTouch(state.quickLog.selected.contact_id, state.quickLog.selected.name, "call", state.quickLog.note.trim());
+          state.quickLog.note = "";
+        } finally {
+          state.quickLog.busy = false;
+          render();
+        }
+      });
+    }
+    const qlInPerson = document.getElementById("quick-log-inperson-btn");
+    if (qlInPerson) {
+      qlInPerson.addEventListener("click", async () => {
+        if (!state.quickLog.selected) return;
+        state.quickLog.busy = true;
+        render();
+        try {
+          await handleQuickTouch(state.quickLog.selected.contact_id, state.quickLog.selected.name, "in_person", state.quickLog.note.trim());
+          state.quickLog.note = "";
+        } finally {
+          state.quickLog.busy = false;
+          render();
+        }
+      });
+    }
+
+    // Settings tab events
+    const settingsForm = document.getElementById("settings-form");
+    if (settingsForm) {
+      settingsForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        state.settings.saving = true;
+        render();
+        try {
+          const updates = {
+            cadence_inner_circle: document.getElementById("cfg-inner").value,
+            cadence_close: document.getElementById("cfg-close").value,
+            cadence_professional: document.getElementById("cfg-pro").value,
+            birthday_headsup_days: document.getElementById("cfg-bday").value,
+            calendar_match_enabled: document.getElementById("cfg-cal-match").checked ? "TRUE" : "FALSE"
+          };
+          await runActionWithStatus(() => API.call("config.set", { updates: updates }));
+          Object.assign(state.settings.config, updates);
+          showToast("Settings saved");
+        } finally {
+          state.settings.saving = false;
+          render();
+        }
+      });
+    }
+
+    const runGoogleBtn = document.getElementById("run-google-sync-btn");
+    if (runGoogleBtn) {
+      runGoogleBtn.addEventListener("click", async () => {
+        state.settings.syncBusy = true;
+        render();
+        try {
+          await runActionWithStatus(() => API.call("sync.run_google", {}));
+          showToast("Gmail & Calendar synced");
+          await refreshSettings();
+          refreshToday(false);
+        } finally {
+          state.settings.syncBusy = false;
+          render();
+        }
+      });
+    }
+
+    const runQueueBtn = document.getElementById("run-queue-build-btn");
+    if (runQueueBtn) {
+      runQueueBtn.addEventListener("click", async () => {
+        state.settings.syncBusy = true;
+        render();
+        try {
+          await runActionWithStatus(() => API.call("queue.build", {}));
+          showToast("Today queue rebuilt");
+          refreshToday(false);
+        } finally {
+          state.settings.syncBusy = false;
+          render();
+        }
+      });
+    }
+
+    appEl.querySelectorAll("[data-revoke-device]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const devId = btn.getAttribute("data-revoke-device");
+        if (!window.confirm("Revoke this device session?")) return;
+        await runActionWithStatus(() => API.call("auth.revoke", { device_id: devId }));
+        const cur = API.getSession();
+        if (cur && cur.device_id === devId) {
+          API.clearAllLocalData();
+          render();
+        } else {
+          refreshSettings();
+        }
+      });
+    });
+
+    const signOutBtn = document.getElementById("sign-out-btn");
+    if (signOutBtn) {
+      signOutBtn.addEventListener("click", async () => {
+        const cur = API.getSession();
+        if (cur && cur.device_id) {
+          API.call("auth.revoke", { device_id: cur.device_id }).catch(() => {});
+        }
+        API.clearAllLocalData();
+        state.today = { items: [], summary: {}, loading: false, loaded: false, error: "" };
+        state.contacts = { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false };
+        state.authError = "";
+        render();
+      });
+    }
+  }
+
+  /* ---------- Boot ---------- */
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    });
+  }
+
+  if (API.getSession()) {
+    onSignedIn();
+  } else {
+    renderAuthScreen();
+  }
+})();
