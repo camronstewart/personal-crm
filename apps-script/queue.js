@@ -64,6 +64,37 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
     }
   }
 
+  // CB-3: Backfill-close stale open overdue items whose contact has been touched
+  // (synced or logged, any direction) strictly after the item was created, so items
+  // missed by an earlier sync never linger on Today. Closed as 'sent' / 'synced_touch'.
+  var staleClosed = 0;
+  var staleClosedIds = [];
+  var lastTouchedByCid = {};
+  for (var lc = 0; lc < contacts.length; lc++) {
+    lastTouchedByCid[contacts[lc].contact_id] = contacts[lc].last_touched_at;
+  }
+  for (var si = 0; si < qRows.length; si++) {
+    var sq = qRows[si];
+    if (sq.trigger_type !== 'overdue') continue;
+    if (!(sq.status === 'pending' || sq.status === 'opened' || sq.status === 'snoozed')) continue;
+    var ltRaw = lastTouchedByCid[sq.contact_id];
+    if (ltRaw === '' || ltRaw === null || ltRaw === undefined) continue;
+    var lt = parseIsoDate_(ltRaw);
+    var sqCreated = parseIsoDate_(sq.created_at);
+    if (lt && sqCreated && lt.getTime() > sqCreated.getTime()) {
+      qSh.getRange(sq._row, 11).setValue('sent');
+      if (sq.status === 'snoozed') qSh.getRange(sq._row, 12).setValue('');
+      qSh.getRange(sq._row, 14).setValue(nowIso);
+      qSh.getRange(sq._row, 15).setValue('synced_touch');
+      sq.status = 'sent';
+      staleClosed++;
+      staleClosedIds.push(String(sq.queue_id));
+    }
+  }
+  if (staleClosed > 0) {
+    writeAudit_(ss, actor || 'script', 'queue.auto_close_stale', requestId || '', 'queue_batch', todayYmd, null, { closed: staleClosed, closed_reason: 'synced_touch', queue_ids: staleClosedIds }, 'ok');
+  }
+
   // Index existing trigger_keys and open/recent overdue items
   var existingKeys = {};
   var openOverdueByCid = {};
@@ -93,7 +124,7 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   }
 
   var toAppend = [];
-  var counts = { birthday: 0, holiday: 0, birthday_heads_up: 0, overdue: 0, expired: expiredCount, superseded: 0 };
+  var counts = { birthday: 0, holiday: 0, birthday_heads_up: 0, overdue: 0, expired: expiredCount, superseded: 0, stale_closed: staleClosed };
 
   for (var ci = 0; ci < contacts.length; ci++) {
     var c = contacts[ci];

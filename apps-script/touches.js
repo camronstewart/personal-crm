@@ -39,6 +39,7 @@ function insertTouchesBatch_(ss, rowsToInsert, contactsById, autoCloseSource) {
   var duplicates = 0;
   var rejected = 0;
   var outgoingByContact = {};
+  var anyTouchByContact = {};
 
   for (var j = 0; j < rowsToInsert.length; j++) {
     var item = rowsToInsert[j];
@@ -79,20 +80,51 @@ function insertTouchesBatch_(ss, rowsToInsert, contactsById, autoCloseSource) {
         outgoingByContact[cid] = dt;
       }
     }
+
+    // CB-3: any synced touch (incoming or outgoing) counts as contact for overdue auto-close
+    if (dir === 'in' || dir === 'out') {
+      if (!anyTouchByContact[cid] || dt.getTime() > anyTouchByContact[cid].getTime()) {
+        anyTouchByContact[cid] = dt;
+      }
+    }
   }
 
   if (accepted.length > 0) {
     appendRowsSafe_(tSh, accepted, 1, 0);
   }
 
-  // Auto-close opened queue items if an outgoing touch occurred after the item was opened
+  // Auto-close queue items when a synced touch shows contact happened outside the app:
+  //  - CB-3: overdue items in pending/opened/snoozed close on ANY synced touch (in or out,
+  //    matching handleTouchLog_) with touched_at strictly later than the item's created_at.
+  //    Closed as status 'sent', closed_reason 'synced_touch'.
+  //  - Non-overdue items keep prior behavior: only 'opened' items close on an outgoing touch
+  //    at/after the item was opened, with closed_reason = autoCloseSource.
   var autoClosed = 0;
   var outKeys = Object.keys(outgoingByContact);
-  if (outKeys.length > 0 && autoCloseSource) {
+  var anyKeys = Object.keys(anyTouchByContact);
+  if (anyKeys.length > 0 || (outKeys.length > 0 && autoCloseSource)) {
     var qSh = getTab_(ss, 'DraftQueue');
     var qRows = readTable_(ss, 'DraftQueue', 0);
     for (var k = 0; k < qRows.length; k++) {
       var q = qRows[k];
+      var isOpen = q.status === 'pending' || q.status === 'opened' || q.status === 'snoozed';
+      if (!isOpen) continue;
+
+      if (q.trigger_type === 'overdue') {
+        var anyDt = anyTouchByContact[q.contact_id];
+        if (!anyDt) continue;
+        var createdAt = parseIsoDate_(q.created_at);
+        if (createdAt && anyDt.getTime() > createdAt.getTime()) {
+          qSh.getRange(q._row, 11).setValue('sent');
+          if (q.status === 'snoozed') qSh.getRange(q._row, 12).setValue('');
+          qSh.getRange(q._row, 14).setValue(nowIso);
+          qSh.getRange(q._row, 15).setValue('synced_touch');
+          autoClosed++;
+        }
+        continue;
+      }
+
+      if (!autoCloseSource) continue;
       if (q.status !== 'opened') continue;
       var outDt = outgoingByContact[q.contact_id];
       if (!outDt) continue;
@@ -105,6 +137,9 @@ function insertTouchesBatch_(ss, rowsToInsert, contactsById, autoCloseSource) {
       }
     }
   }
+
+  // CB-3: make sure Today reflects closures even on sync paths that don't refresh afterwards
+  if (autoClosed > 0) refreshCalc_(ss);
 
   return {
     received: rowsToInsert.length,

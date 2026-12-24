@@ -547,6 +547,32 @@ suite("Q-19: AddressBook merge / 1604 sentinel birthday / top-100 cap (end-to-en
   } finally { cleanup(sb); }
 });
 
+
+suite("CB-3: reduceTouchesPerDay keeps direction=out + latest timestamp when an out message is followed by an in reply same day", () => {
+  const mk = (cid, iso, dir, ch) => { const dt = new Date(iso); return { contact_id: cid, touched_at: CORE.mtIso(dt), channel: ch || "imessage", direction: dir, dedupe_key: "mac_sync:" + cid + ":" + (ch || "imessage") + ":" + CORE.utcMinuteKey(dt), _dt: dt }; };
+  // out then later in reply (same MT day)
+  let r = CORE.reduceTouchesPerDay([mk("P-001", "2026-12-21T10:00:00-07:00", "out"), mk("P-001", "2026-12-21T18:30:00-07:00", "in")]);
+  eq(r.length, 1, "one reduced row");
+  eq(r[0].direction, "out", "out preserved after later in reply");
+  eq(r[0].touched_at, CORE.mtIso(new Date("2026-12-21T18:30:00-07:00")), "latest timestamp kept");
+  // input order reversed
+  r = CORE.reduceTouchesPerDay([mk("P-001", "2026-12-21T18:30:00-07:00", "in"), mk("P-001", "2026-12-21T10:00:00-07:00", "out")]);
+  eq(r[0].direction, "out", "out preserved regardless of input order");
+  eq(r[0].touched_at, CORE.mtIso(new Date("2026-12-21T18:30:00-07:00")), "latest timestamp kept (reversed input)");
+  // in then later out
+  r = CORE.reduceTouchesPerDay([mk("P-002", "2026-12-21T09:00:00-07:00", "in"), mk("P-002", "2026-12-21T11:00:00-07:00", "out")]);
+  eq(r[0].direction, "out", "later out stays out");
+  // all incoming stays in
+  r = CORE.reduceTouchesPerDay([mk("P-003", "2026-12-21T09:00:00-07:00", "in"), mk("P-003", "2026-12-21T11:00:00-07:00", "in")]);
+  eq(r[0].direction, "in", "all-incoming day stays in");
+  eq(r[0].touched_at, CORE.mtIso(new Date("2026-12-21T11:00:00-07:00")), "latest incoming timestamp");
+  // different days / channels are independent
+  r = CORE.reduceTouchesPerDay([mk("P-004", "2026-12-20T10:00:00-07:00", "out"), mk("P-004", "2026-12-21T10:00:00-07:00", "in"), mk("P-004", "2026-12-21T12:00:00-07:00", "in", "phone")]);
+  eq(r.length, 3, "separate day/channel rows");
+  eq(r.map((x) => x.direction).join(","), "out,in,in", "out on prior day does not leak into next day");
+  check(r.every((x) => Object.keys(x).sort().join() === "channel,contact_id,dedupe_key,direction,touched_at"), "no internal fields leak into output");
+});
+
 console.log("");
 console.log("Assertions passed: " + passed + "  failed: " + failed);
 if (failed) { console.log("Failures:\n - " + failures.join("\n - ")); process.exit(1); }

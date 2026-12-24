@@ -439,8 +439,12 @@
       const dt = t._dt;
       const key = t.contact_id + "|" + t.channel + "|" + mtDateStr(dt);
       const prev = best.get(key);
+      // CB-3: keep the latest timestamp, but remember if ANY message that day was outgoing
+      const hadOut = t.direction === "out" || (prev ? prev._hadOut === true : false);
       if (!prev || dt.getTime() > prev._dt.getTime()) {
-        best.set(key, t);
+        best.set(key, Object.assign({}, t, { _hadOut: hadOut }));
+      } else {
+        prev._hadOut = hadOut;
       }
     }
     const values = Array.from(best.values());
@@ -455,7 +459,8 @@
       contact_id: t.contact_id,
       touched_at: t.touched_at,
       channel: t.channel,
-      direction: t.direction,
+      // CB-3: an incoming reply later the same day never hides Camron's outbound outreach
+      direction: t._hadOut ? "out" : t.direction,
       dedupe_key: t.dedupe_key
     }));
   }

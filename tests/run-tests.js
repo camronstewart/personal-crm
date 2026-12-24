@@ -347,5 +347,163 @@ test('Q-19 & Q-20: Shortlist push/commit (30-80 guard, Mother/Father Day overrid
   assert.strictEqual(qAfter.closed_reason, 'logged_touch');
 });
 
+
+// ---------- CB-3 regression tests (synthetic IDs only, no PII) ----------
+function cb3Contact(cid, lastTouched, tier) {
+  return [cid, 'Test ' + cid, 'Test', '', '', '', '', '', 'iMessage', tier || 'Inner Circle', '', '', '', '', '', false, '', lastTouched, 'imessage', 'mac_sync', '', false, '2026-01-01T10:00:00-07:00', '2026-01-01T10:00:00-07:00'];
+}
+function cb3Queue(qid, cid, trigger, status, created, snoozedUntil) {
+  return [qid, cid, trigger, trigger + ':' + cid + ':' + qid, created.slice(0, 10), 'iMessage', 'Hi', '', 'template', '', status, snoozedUntil || '', created, created, ''];
+}
+function cb3Env(nowIso) {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, nowIso);
+  return { ss, ctx };
+}
+function cb3ById(ctx, ss) {
+  const byId = {};
+  ctx.readTable_(ss, 'Contacts', 0).forEach(c => { byId[c.contact_id] = c; });
+  return byId;
+}
+function cb3Q(ctx, ss, qid) {
+  return ctx.readTable_(ss, 'DraftQueue', 0).find(r => r.queue_id === qid);
+}
+
+test('CB-3: synced INCOMING touch closes pending/opened/snoozed overdue items created before it', () => {
+  const { ss, ctx } = cb3Env('2026-12-24T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    cb3Contact('P-101', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-102', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-103', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-104', '2026-12-22T10:00:00-07:00'),
+    cb3Contact('P-105', '2026-11-01T10:00:00-07:00'),
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    cb3Queue('Q-101', 'P-101', 'overdue', 'pending', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-102', 'P-102', 'overdue', 'opened', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-103', 'P-103', 'overdue', 'snoozed', '2026-12-20T06:00:00-07:00', '2026-12-27'),
+    cb3Queue('Q-104', 'P-104', 'overdue', 'pending', '2026-12-23T06:00:00-07:00'), // touch is BEFORE created_at
+    cb3Queue('Q-105', 'P-105', 'birthday', 'pending', '2026-12-20T06:00:00-07:00'), // non-overdue pending untouched
+  ], 1, 0);
+  const res = ctx.insertTouchesBatch_(ss, [
+    { contact_id: 'P-101', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'in', source: 'mac_sync' },
+    { contact_id: 'P-102', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'in', source: 'mac_sync' },
+    { contact_id: 'P-103', touched_at: '2026-12-21T15:00:00-07:00', channel: 'phone', direction: 'in', source: 'mac_sync' },
+    { contact_id: 'P-104', touched_at: '2026-12-22T10:00:00-07:00', channel: 'imessage', direction: 'in', source: 'mac_sync' },
+    { contact_id: 'P-105', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'in', source: 'mac_sync' },
+  ], cb3ById(ctx, ss), 'mac_sync_outgoing');
+  assert.strictEqual(res.inserted, 5);
+  assert.strictEqual(res.auto_closed, 3);
+  for (const id of ['Q-101', 'Q-102', 'Q-103']) {
+    const q = cb3Q(ctx, ss, id);
+    assert.strictEqual(q.status, 'sent', id);
+    assert.strictEqual(q.closed_reason, 'synced_touch', id);
+  }
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-103').snoozed_until, '');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-104').status, 'pending');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-105').status, 'pending');
+  // Today (Calc_Today) no longer lists the closed overdue items
+  const today = ctx.readTable_(ss, 'Calc_Today', 0).map(r => r.queue_id);
+  for (const id of ['Q-101', 'Q-102', 'Q-103']) assert.ok(!today.includes(id), id + ' still on Today');
+});
+
+test('CB-3: synced OUTGOING touch closes pending/snoozed overdue; non-overdue opened keeps prior behavior', () => {
+  const { ss, ctx } = cb3Env('2026-12-24T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    cb3Contact('P-111', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-112', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-113', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-114', '2026-11-01T10:00:00-07:00'),
+    cb3Contact('P-115', '2026-11-01T10:00:00-07:00'),
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    cb3Queue('Q-111', 'P-111', 'overdue', 'pending', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-112', 'P-112', 'overdue', 'snoozed', '2026-12-20T06:00:00-07:00', '2026-12-27'),
+    cb3Queue('Q-113', 'P-113', 'overdue', 'pending', '2026-12-22T09:00:00-07:00'), // touch exactly at created_at -> not strictly later
+    cb3Queue('Q-114', 'P-114', 'birthday', 'opened', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-115', 'P-115', 'holiday', 'pending', '2026-12-20T06:00:00-07:00'),
+  ], 1, 0);
+  const res = ctx.insertTouchesBatch_(ss, [
+    { contact_id: 'P-111', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync' },
+    { contact_id: 'P-112', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync' },
+    { contact_id: 'P-113', touched_at: '2026-12-22T09:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync' },
+    { contact_id: 'P-114', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync' },
+    { contact_id: 'P-115', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync' },
+  ], cb3ById(ctx, ss), 'mac_sync_outgoing');
+  assert.strictEqual(res.auto_closed, 3);
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-111').status, 'sent');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-111').closed_reason, 'synced_touch');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-112').status, 'sent');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-112').closed_reason, 'synced_touch');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-113').status, 'pending');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-114').status, 'sent');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-114').closed_reason, 'mac_sync_outgoing');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-115').status, 'pending');
+});
+
+test('CB-3: re-syncing a duplicate touch does not re-close or double count', () => {
+  const { ss, ctx } = cb3Env('2026-12-24T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [cb3Contact('P-121', '2026-11-01T10:00:00-07:00')], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [cb3Queue('Q-121', 'P-121', 'overdue', 'pending', '2026-12-20T06:00:00-07:00')], 1, 0);
+  const r1 = ctx.insertTouchesBatch_(ss, [
+    { contact_id: 'P-121', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync', dedupe_key: 'k1' },
+  ], cb3ById(ctx, ss), 'mac_sync_outgoing');
+  assert.strictEqual(r1.auto_closed, 1);
+  const r2 = ctx.insertTouchesBatch_(ss, [
+    { contact_id: 'P-121', touched_at: '2026-12-21T15:00:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync', dedupe_key: 'k1' },
+  ], cb3ById(ctx, ss), 'mac_sync_outgoing');
+  assert.strictEqual(r2.duplicates, 1);
+  assert.strictEqual(r2.auto_closed, 0);
+});
+
+test('CB-3: runQueueBuild_ backfill-closes stale open overdue items where last_touched_at > created_at', () => {
+  const { ss, ctx } = cb3Env('2026-12-24T06:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    cb3Contact('P-131', '2026-12-21T15:00:00-07:00'), // touched after item created, within cadence
+    cb3Contact('P-132', '2026-12-22T15:00:00-07:00'),
+    cb3Contact('P-133', '2026-12-22T15:00:00-07:00'),
+    cb3Contact('P-134', '2026-11-01T10:00:00-07:00'), // last touch before item created -> stays open
+    cb3Contact('P-135', ''),                          // no last touch -> stays open
+    cb3Contact('P-136', '2026-12-21T15:00:00-07:00'), // non-overdue birthday item -> untouched
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    cb3Queue('Q-131', 'P-131', 'overdue', 'pending', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-132', 'P-132', 'overdue', 'opened', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-133', 'P-133', 'overdue', 'snoozed', '2026-12-20T06:00:00-07:00', '2026-12-27'),
+    cb3Queue('Q-134', 'P-134', 'overdue', 'pending', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-135', 'P-135', 'overdue', 'pending', '2026-12-20T06:00:00-07:00'),
+    cb3Queue('Q-136', 'P-136', 'birthday', 'pending', '2026-12-24T06:00:00-07:00'),
+  ], 1, 0);
+  const counts = ctx.runQueueBuild_(ss, 'script', '', null);
+  assert.strictEqual(counts.stale_closed, 3);
+  for (const id of ['Q-131', 'Q-132', 'Q-133']) {
+    const q = cb3Q(ctx, ss, id);
+    assert.strictEqual(q.status, 'sent', id);
+    assert.strictEqual(q.closed_reason, 'synced_touch', id);
+  }
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-133').snoozed_until, '');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-134').status, 'pending');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-135').status, 'pending');
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-136').status, 'pending');
+  // No new overdue re-created for contacts now within cadence (Inner Circle 30 days)
+  const openOverdue = ctx.readTable_(ss, 'DraftQueue', 0).filter(q => q.trigger_type === 'overdue' && ['pending', 'opened', 'snoozed'].includes(q.status)).map(q => q.contact_id).sort();
+  assert.strictEqual(openOverdue.join(','), 'P-134,P-135');
+  assert.strictEqual(counts.overdue, 0);
+  const audit = ctx.readTable_(ss, 'Audit', 0).filter(a => a.action === 'queue.auto_close_stale');
+  assert.strictEqual(audit.length, 1);
+  // Second build is a no-op for stale closing
+  assert.strictEqual(ctx.runQueueBuild_(ss, 'script', '', null).stale_closed, 0);
+});
+
+test('CB-3: stale item closes but a NEW overdue is created if contact is again past cadence', () => {
+  const { ss, ctx } = cb3Env('2026-12-24T06:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [cb3Contact('P-141', '2026-09-01T10:00:00-07:00')], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [cb3Queue('Q-141', 'P-141', 'overdue', 'pending', '2026-08-01T06:00:00-07:00')], 1, 0);
+  const counts = ctx.runQueueBuild_(ss, 'script', '', null);
+  assert.strictEqual(counts.stale_closed, 1);
+  assert.strictEqual(cb3Q(ctx, ss, 'Q-141').status, 'sent');
+  assert.strictEqual(counts.overdue, 1);
+});
+
 console.log(`
 Total JS tests passed: ${passed}`);
