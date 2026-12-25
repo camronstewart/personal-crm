@@ -9,7 +9,7 @@ var ROLE_ACTIONS = {
   camron: [
     'auth.devices', 'auth.revoke', 'today.get',
     'queue.opened', 'queue.mark_sent', 'queue.snooze', 'queue.dismiss',
-    'queue.edit_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
+    'queue.edit_draft', 'queue.reset_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
     'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.mute', 'contact.archive',
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
     'config.get', 'config.set', 'sync.run_google'
@@ -97,6 +97,7 @@ function executeAction_(ss, auth, action, req) {
     case 'queue.snooze': return handleQueueSnooze_(ss, auth.actor, req);
     case 'queue.dismiss': return handleQueueDismiss_(ss, auth.actor, req);
     case 'queue.edit_draft': return handleQueueEditDraft_(ss, auth.actor, req);
+    case 'queue.reset_draft': return handleQueueResetDraft_(ss, auth.actor, req);
     case 'queue.gmail_draft': return handleQueueGmailDraft_(ss, auth.actor, req);
     case 'queue.undo': return handleQueueUndo_(ss, auth.actor, req);
     case 'queue.build': return runQueueBuild_(ss, auth.actor, req.request_id || '', req.override_date || null);

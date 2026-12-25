@@ -86,6 +86,7 @@ function handleContactGet_(ss, req) {
   touches.sort(function(a, b) {
     return String(b.touched_at).localeCompare(String(a.touched_at));
   });
+  contact.recent_context = recentContextForContact_(ss, req.contact_id);
   return { contact: contact, recent_touches: touches.slice(0, 5) };
 }
 

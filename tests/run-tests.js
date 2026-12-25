@@ -505,5 +505,61 @@ test('CB-3: stale item closes but a NEW overdue is created if contact is again p
   assert.strictEqual(counts.overdue, 1);
 });
 
+test('v2: today.get exposes draft_source and queue.reset_draft restores the warm template', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2026-12-20T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-201','EXAMPLE Avery','EXAMPLE','','+15555550100','','','','iMessage','Inner Circle','','','','','',false,'','2026-10-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01T10:00:00-07:00','2026-01-01T10:00:00-07:00']
+  ], 1, 0);
+  ctx.runQueueBuild_(ss, 'script', '', null);
+  ctx.refreshCalc_(ss);
+  const pending = ctx.readTable_(ss, 'DraftQueue', 0).find(q => q.contact_id === 'P-201' && q.status === 'pending');
+  assert.ok(pending, 'expected a pending EXAMPLE queue item');
+  const templateText = pending.draft_text;
+
+  const proposed = ctx.handleDraftPropose_(ss, 'draftbot:test', {
+    items: [{ queue_id: pending.queue_id, draft_text: 'EXAMPLE bot draft for Avery', draft_subject: '' }]
+  });
+  assert.strictEqual(proposed.updated, 1);
+
+  const todayAi = ctx.handleTodayGet_(ss);
+  const aiItem = todayAi.items.find(it => it.queue_id === pending.queue_id);
+  assert.ok(aiItem);
+  assert.strictEqual(aiItem.draft_source, 'ai_bot');
+  assert.strictEqual(aiItem.draft_text, 'EXAMPLE bot draft for Avery');
+  assert.ok(Array.isArray(aiItem.recent_context));
+  assert.strictEqual(aiItem.first_name, 'EXAMPLE');
+
+  const reset = ctx.handleQueueResetDraft_(ss, 'camron:dev', { queue_id: pending.queue_id });
+  assert.strictEqual(reset.queue_id, pending.queue_id);
+  assert.strictEqual(reset.draft_source, 'template');
+  assert.strictEqual(reset.draft_text, templateText);
+  ctx.refreshCalc_(ss);
+
+  const todayTpl = ctx.handleTodayGet_(ss);
+  const tplItem = todayTpl.items.find(it => it.queue_id === pending.queue_id);
+  assert.strictEqual(tplItem.draft_source, 'template');
+  assert.strictEqual(tplItem.draft_text, templateText);
+
+  const contactGet = ctx.handleContactGet_(ss, { contact_id: 'P-201' });
+  assert.ok(Array.isArray(contactGet.contact.recent_context));
+});
+
+test('v2: queue.reset_draft is a Camron action and sync keys stay forbidden', () => {
+  const ss = buildTestSheet();
+  const pepper = 'testpepper';
+  const syncKey = 'testsynckey';
+  const ctxInit = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: pepper });
+  const syncHash = ctxInit.sha256Hex_(syncKey + pepper);
+  const ctx = loadAppsScript(ss, {
+    CRM_SHEET_ID: 'TEST_CRM_SHEET',
+    SESSION_PEPPER: pepper,
+    SYNC_KEY_HASH: syncHash
+  }, '2026-12-20T12:00:00-07:00');
+  const forbidden = ctx.dispatchApiRequest_({ action: 'queue.reset_draft', key: syncKey, queue_id: 'Q-EXAMPLE' });
+  assert.strictEqual(forbidden.ok, false);
+  assert.strictEqual(forbidden.error.code, 'FORBIDDEN');
+});
+
 console.log(`
 Total JS tests passed: ${passed}`);

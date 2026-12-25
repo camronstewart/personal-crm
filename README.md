@@ -11,3 +11,4 @@ Private, iPhone-first relationship reminder and 1-tap touch-logging PWA backed b
 - This repository contains **zero** contact data, sheet IDs, emails, phone numbers, or API tokens.
 - `config.js` holds only `WEB_APP_URL` and `OAUTH_CLIENT_ID`.
 - No automated sending: iMessage links open the native Messages composer (`sms:`) and Gmail links create a draft in Gmail Drafts only.
+- v2 Today cards can show a collapsed **Last talked about** strip from recent conversation snippets, a subtle **AI draft** badge when `draft_source` is `ai_bot`, an **Edited** mark after a manual save, and a **Reset to template** button. Drafts stay draft-and-approve only.
