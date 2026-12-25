@@ -1226,3 +1226,85 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 .nav-btn { min-height: 44px; }
+
+/* v4.1: inline auto-growing draft editor */
+.draft-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.draft-save-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  opacity: 1;
+  transition: opacity 0.4s ease;
+  white-space: nowrap;
+}
+
+.draft-save-status.is-saved { color: var(--accent); }
+.draft-save-status.is-error { color: #b42318; cursor: pointer; }
+.draft-save-status.is-faded { opacity: 0; }
+
+.draft-editor.draft-inline textarea.draft-inline-input {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.45;
+  resize: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.draft-editor.draft-inline textarea.draft-inline-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.draft-editor.draft-inline input.draft-subject-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 16px;
+  box-sizing: border-box;
+}
+
+.draft-editor.draft-inline input.draft-subject-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.btn-reset-template[hidden] { display: none; }
+
+/* v4.1: Settings build label + Refresh app */
+.app-build-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.build-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+#refresh-app-btn { min-height: 44px; }

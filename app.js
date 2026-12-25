@@ -42,6 +42,15 @@
     toastTimer: null
   };
 
+  const BUILD_VERSION = "v4.1";
+  const DRAFT_SAVE_DEBOUNCE_MS = 700;
+  const draftSaveTimers = {};
+  const draftStatusTimers = {};
+  const draftDirty = {};
+  const draftSaving = {};
+  const draftResave = {};
+  let deferredRender = false;
+
   /* ---------- Utilities ---------- */
   function esc(str) {
     return String(str == null ? "" : str)
@@ -579,6 +588,13 @@
   }
 
   function render() {
+    // Never rebuild the DOM while a draft is being typed: it would close the keyboard,
+    // drop focus/cursor and shift scroll. Defer until the field is blurred.
+    if (isDraftFieldFocused()) {
+      deferredRender = true;
+      return;
+    }
+    deferredRender = false;
     if (!API.getSession()) {
       renderAuthScreen();
       return;
@@ -746,33 +762,25 @@
     const isResetting = state.resettingQueueId === item.queue_id;
     const contextKey = "today:" + String(item.queue_id || "");
 
-    const draftSection = isEditing
-      ? '<div class="draft-editor">' +
-          (item.channel === "Gmail"
-            ? '<input type="text" id="draft-subject-input" value="' + esc(state.draftEditSubject) + '" placeholder="Email subject" aria-label="Email subject">'
-            : "") +
-          '<textarea id="draft-text-input" aria-label="Message draft">' + esc(state.draftEditText) + "</textarea>" +
-          '<div class="draft-editor-actions">' +
-            '<button type="button" class="btn btn-secondary" data-action="cancel-edit" data-qid="' + qid + '">Cancel</button>' +
-            '<button type="button" class="btn btn-primary" data-action="save-edit" data-qid="' + qid + '">Save draft</button>' +
-          "</div>" +
-        "</div>"
-      : '<button type="button" class="draft-box" data-action="start-edit" data-qid="' + qid + '" aria-label="Tap to edit draft for ' + esc(item.name) + '">' +
-          (item.channel === "Gmail" && item.draft_subject
-            ? '<span class="draft-subject-line">Subject: ' + esc(item.draft_subject) + "</span>"
-            : "") +
-          '<span class="draft-text-preview">' + esc(item.draft_text || "(Tap to write a note)") + "</span>" +
-          '<span class="draft-tap-hint">Tap to edit draft</span>' +
-        "</button>";
+    const draftSection =
+      '<div class="draft-editor draft-inline">' +
+        (item.channel === "Gmail"
+          ? '<input type="text" class="draft-subject-input" data-draft-subject="' + qid + '" value="' + esc(item.draft_subject || "") + '" placeholder="Email subject" aria-label="Email subject for ' + esc(item.name) + '" autocomplete="off">'
+          : "") +
+        '<textarea class="draft-inline-input" data-draft-input="' + qid + '" rows="2" aria-label="Message draft for ' + esc(item.name) + '. Tap to edit." placeholder="Write a message…">' + esc(item.draft_text || "") + "</textarea>" +
+      "</div>";
 
     const draftBlock =
       '<div class="draft-block">' +
         '<div class="draft-header">' +
           '<span class="draft-header-label">Draft</span>' +
-          renderDraftSourceBadge(item.draft_source) +
+          '<span class="draft-header-right">' +
+            '<span class="draft-save-status" data-draft-status="' + qid + '" aria-live="polite"></span>' +
+            '<span class="draft-source-slot" data-draft-badge="' + qid + '">' + renderDraftSourceBadge(item.draft_source) + "</span>" +
+          "</span>" +
         "</div>" +
         draftSection +
-        (canReset && !isEditing
+        (canReset
           ? '<button type="button" class="btn btn-reset-template" data-action="reset-draft" data-qid="' + qid + '"' +
               (isResetting ? " disabled" : "") + ">" +
               (isResetting ? "Resetting…" : "Reset to template") +
@@ -1019,6 +1027,14 @@
               );
             }).join("")) +
         '<button type="button" class="btn btn-outline btn-full" id="sign-out-btn">Sign out</button>' +
+      "</section>" +
+      '<section class="section-card app-build-card">' +
+        '<div class="app-build-row">' +
+          '<h2 class="section-title" style="margin:0">App</h2>' +
+          '<span class="build-label" id="build-label">Build ' + esc(BUILD_VERSION) + "</span>" +
+        "</div>" +
+        '<p class="field-hint" style="margin:0">If the app looks out of date, tap Refresh app to load the latest version. Your sign-in and data stay safe.</p>' +
+        '<button type="button" class="btn btn-secondary btn-full" id="refresh-app-btn">Refresh app</button>' +
       "</section>"
     );
   }
@@ -1058,12 +1074,184 @@
     if (chev) chev.classList.toggle("is-open", expanded);
   }
 
+  function cardFor(qid) {
+    const cards = appEl.querySelectorAll("article.queue-card[data-qid]");
+    for (let i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute("data-qid") === String(qid)) return cards[i];
+    }
+    return null;
+  }
+
+  function draftTextareaFor(qid) {
+    const card = cardFor(qid);
+    return card ? card.querySelector("textarea[data-draft-input]") : null;
+  }
+
+  function autoGrowTextarea(el) {
+    if (!el) return;
+    el.style.height = "auto";
+    const border = el.offsetHeight - el.clientHeight;
+    el.style.height = (el.scrollHeight + border) + "px";
+  }
+
+  function isDraftFieldFocused() {
+    const el = document.activeElement;
+    return Boolean(el && el.matches && el.matches("textarea.draft-inline-input, input.draft-subject-input") && appEl.contains(el));
+  }
+
+  function syncCardSmsHref(qid) {
+    const item = findTodayItem(qid);
+    const card = cardFor(qid);
+    if (!item || !card) return;
+    const a = card.querySelector('a[data-action="open-imessage"]');
+    if (!a) return;
+    const href = buildSmsHref(itemSmsPhone(item), item.draft_text || "");
+    if (href) a.setAttribute("href", href);
+    else a.removeAttribute("href");
+  }
+
+  function setDraftStatus(qid, kind, text) {
+    const card = cardFor(qid);
+    const el = card ? card.querySelector("[data-draft-status]") : null;
+    if (!el) return;
+    window.clearTimeout(draftStatusTimers[qid]);
+    el.className = "draft-save-status" + (kind ? " is-" + kind : "");
+    el.textContent = text || "";
+    if (kind === "saved") {
+      draftStatusTimers[qid] = window.setTimeout(() => {
+        el.classList.add("is-faded");
+      }, 1600);
+    }
+  }
+
+  function updateDraftBadge(qid) {
+    const item = findTodayItem(qid);
+    const card = cardFor(qid);
+    if (!item || !card) return;
+    const slot = card.querySelector("[data-draft-badge]");
+    if (slot) slot.innerHTML = renderDraftSourceBadge(item.draft_source);
+    const resetBtn = card.querySelector('[data-action="reset-draft"]');
+    const canReset = item.draft_source === "ai_bot" || item.draft_source === "manual";
+    if (resetBtn && !canReset) {
+      resetBtn.remove();
+    } else if (!resetBtn && canReset) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-reset-template";
+      btn.setAttribute("data-action", "reset-draft");
+      btn.setAttribute("data-qid", String(qid));
+      btn.textContent = "Reset to template";
+      btn.addEventListener("click", () => { handleResetDraft(qid); });
+      card.querySelector(".draft-block").appendChild(btn);
+    }
+  }
+
+  function markDraftDirty(qid) {
+    const item = findTodayItem(qid);
+    if (!item) return;
+    const ta = draftTextareaFor(qid);
+    const card = cardFor(qid);
+    const subj = card ? card.querySelector("input[data-draft-subject]") : null;
+    if (ta) item.draft_text = ta.value;
+    if (subj) item.draft_subject = subj.value;
+    draftDirty[qid] = true;
+    syncCardSmsHref(qid);
+    window.clearTimeout(draftSaveTimers[qid]);
+    draftSaveTimers[qid] = window.setTimeout(() => { saveDraftNow(qid); }, DRAFT_SAVE_DEBOUNCE_MS);
+  }
+
+  // Silent background save to the existing queue.edit_draft endpoint.
+  // Updates only the tiny inline status pill — never re-renders the card.
+  async function saveDraftNow(qid) {
+    window.clearTimeout(draftSaveTimers[qid]);
+    delete draftSaveTimers[qid];
+    if (draftSaving[qid]) {
+      draftResave[qid] = true;
+      return draftSaving[qid];
+    }
+    if (!draftDirty[qid]) return;
+    const item = findTodayItem(qid);
+    if (!item) { delete draftDirty[qid]; return; }
+    const ta = draftTextareaFor(qid);
+    const card = cardFor(qid);
+    const subj = card ? card.querySelector("input[data-draft-subject]") : null;
+    const text = String(ta ? ta.value : (item.draft_text || ""));
+    if (!text.trim()) {
+      setDraftStatus(qid, "error", "Draft can't be empty");
+      return;
+    }
+    const payload = { queue_id: qid, draft_text: text };
+    if (subj) payload.draft_subject = subj.value.trim();
+    draftDirty[qid] = false;
+    setDraftStatus(qid, "saving", "Saving…");
+    const run = (async () => {
+      try {
+        await API.call("queue.edit_draft", payload);
+        const current = findTodayItem(qid) || item;
+        if (!draftDirty[qid]) {
+          current.draft_source = "manual";
+        }
+        persistTodayCache();
+        updateDraftBadge(qid);
+        setDraftStatus(qid, "saved", "Saved ✓");
+      } catch (err) {
+        draftDirty[qid] = true;
+        setDraftStatus(qid, "error", "Not saved — tap to retry");
+      }
+    })();
+    draftSaving[qid] = run;
+    try { await run; } finally {
+      delete draftSaving[qid];
+      if (draftResave[qid]) {
+        delete draftResave[qid];
+        if (draftDirty[qid]) await saveDraftNow(qid);
+      }
+    }
+  }
+
+  async function flushDraftSave(qid) {
+    if (draftSaveTimers[qid] || draftDirty[qid] || draftSaving[qid]) {
+      await saveDraftNow(qid);
+      if (draftSaving[qid]) await draftSaving[qid];
+    }
+  }
+
+  function bindInlineDraftEditors() {
+    appEl.querySelectorAll("textarea.draft-inline-input, input.draft-subject-input").forEach((el) => {
+      const qid = el.getAttribute("data-draft-input") || el.getAttribute("data-draft-subject");
+      if (el.tagName === "TEXTAREA") autoGrowTextarea(el);
+      el.addEventListener("input", () => {
+        if (el.tagName === "TEXTAREA") autoGrowTextarea(el);
+        markDraftDirty(qid);
+      });
+      el.addEventListener("blur", () => {
+        if (draftDirty[qid] || draftSaveTimers[qid]) saveDraftNow(qid);
+        // Apply any render that was deferred while typing, once focus has moved on.
+        window.setTimeout(() => {
+          if (deferredRender && !isDraftFieldFocused()) render();
+        }, 350);
+      });
+    });
+    appEl.querySelectorAll(".draft-save-status.is-error").forEach((el) => {
+      el.addEventListener("click", () => {
+        const qid = el.getAttribute("data-draft-status");
+        draftDirty[qid] = true;
+        saveDraftNow(qid);
+      });
+    });
+  }
+
   async function handleResetDraft(qid) {
     const item = findTodayItem(qid);
     if (!item || state.resettingQueueId) return;
     state.resettingQueueId = qid;
-    render();
+    window.clearTimeout(draftSaveTimers[qid]);
+    delete draftSaveTimers[qid];
+    const card = cardFor(qid);
+    const resetBtn = card ? card.querySelector('[data-action="reset-draft"]') : null;
+    if (resetBtn) { resetBtn.disabled = true; resetBtn.textContent = "Resetting…"; }
     try {
+      if (draftSaving[qid]) await draftSaving[qid];
       const res = await runActionWithStatus(() => API.call("queue.reset_draft", { queue_id: qid }));
       const current = findTodayItem(qid);
       if (current) {
@@ -1071,18 +1259,34 @@
         if (res && res.draft_subject !== undefined) current.draft_subject = res.draft_subject;
         current.draft_source = (res && res.draft_source) || "template";
       }
+      delete draftDirty[qid];
       persistTodayCache();
+      const liveCard = cardFor(qid);
+      const ta = draftTextareaFor(qid);
+      if (ta && current) {
+        ta.value = current.draft_text || "";
+        autoGrowTextarea(ta);
+      }
+      const subj = liveCard ? liveCard.querySelector("input[data-draft-subject]") : null;
+      if (subj && current) subj.value = current.draft_subject || "";
+      syncCardSmsHref(qid);
+      updateDraftBadge(qid);
+      setDraftStatus(qid, "", "");
       showToast("Draft reset to template");
     } catch (_) {
     } finally {
       state.resettingQueueId = null;
-      if (state.editingQueueId === qid) state.editingQueueId = null;
-      render();
+      const c2 = cardFor(qid);
+      const btn = c2 ? c2.querySelector('[data-action="reset-draft"]') : null;
+      if (btn) { btn.disabled = false; btn.textContent = "Reset to template"; }
+      else render();
     }
   }
 
   function handleOpenImessage(qid, anchorEl) {
     const item = findTodayItem(qid);
+    const liveTa = item ? draftTextareaFor(qid) : null;
+    if (item && liveTa) item.draft_text = liveTa.value;
     const smsUrl = item ? buildSmsHref(itemSmsPhone(item), item.draft_text || "") : "";
     if (!item || !smsUrl) {
       showToast("No phone number on file for this contact.");
@@ -1106,12 +1310,17 @@
   async function handleOpenGmailDraft(qid) {
     const item = findTodayItem(qid);
     if (!item) return;
+    // Make sure the latest inline edit is saved before the Gmail draft is built from the Sheet.
+    await flushDraftSave(qid);
+    const liveTa = draftTextareaFor(qid);
+    if (liveTa) item.draft_text = liveTa.value;
     try {
       const res = await runActionWithStatus(() => API.call("queue.gmail_draft", { queue_id: qid }));
       item.status = "opened";
       render();
       const draftsUrl = (res && res.drafts_url) || "https://mail.google.com/mail/u/0/#drafts";
-      const fb = (res && res.copy_fallback) || { to: item.email || "", subject: item.draft_subject || "", body: item.draft_text || "" };
+      const fb = { to: item.email || "", subject: item.draft_subject || "", body: item.draft_text || "" };
+      if (res && res.copy_fallback && !item.draft_text) fb.body = res.copy_fallback.body || "";
       // Show clear action sheet with direct link + copy fallback (works reliably in iOS standalone PWA)
       openSheetModal(
         "Gmail draft ready",
@@ -1175,7 +1384,8 @@
       "</div>",
       (body) => {
         body.querySelector("#menu-copy-btn").addEventListener("click", async () => {
-          await copyToClipboard(item.draft_text || "");
+          const liveTa = draftTextareaFor(qid);
+          await copyToClipboard(liveTa ? liveTa.value : (item.draft_text || ""));
           closeModal();
           showToast("Draft copied to clipboard");
         });
@@ -1675,38 +1885,6 @@
           toggleRecentContext(el);
         } else if (act === "reset-draft") {
           await handleResetDraft(qid);
-        } else if (act === "start-edit") {
-          const item = findTodayItem(qid);
-          if (!item) return;
-          state.editingQueueId = qid;
-          state.draftEditText = item.draft_text || "";
-          state.draftEditSubject = item.draft_subject || "";
-          render();
-          const ta = document.getElementById("draft-text-input");
-          if (ta) ta.focus();
-        } else if (act === "cancel-edit") {
-          state.editingQueueId = null;
-          render();
-        } else if (act === "save-edit") {
-          const ta = document.getElementById("draft-text-input");
-          const subj = document.getElementById("draft-subject-input");
-          const newText = ta ? ta.value.trim() : "";
-          if (!newText) {
-            showToast("Draft cannot be empty.");
-            return;
-          }
-          const payload = { queue_id: qid, draft_text: newText };
-          if (subj) payload.draft_subject = subj.value.trim();
-          await runActionWithStatus(() => API.call("queue.edit_draft", payload));
-          const item = findTodayItem(qid);
-          if (item) {
-            item.draft_text = newText;
-            if (subj) item.draft_subject = subj.value.trim();
-            item.draft_source = "manual";
-          }
-          persistTodayCache();
-          state.editingQueueId = null;
-          render();
         } else if (act === "open-imessage") {
           const ok = handleOpenImessage(qid, el);
           if (!ok && el && el.tagName === "A") el.removeAttribute("href");
@@ -1919,6 +2097,13 @@
       });
     }
 
+    bindInlineDraftEditors();
+
+    const refreshAppBtn = document.getElementById("refresh-app-btn");
+    if (refreshAppBtn) {
+      refreshAppBtn.addEventListener("click", () => refreshApp(refreshAppBtn));
+    }
+
     // Settings tab events
     const settingsForm = document.getElementById("settings-form");
     if (settingsForm) {
@@ -2014,9 +2199,41 @@
   }
 
   /* ---------- Boot ---------- */
+  async function refreshApp(btn) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Refreshing…";
+    }
+    try {
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if (window.caches && caches.keys) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch (_) {
+    }
+    window.location.reload();
+  }
+
   if ("serviceWorker" in navigator) {
+    // Reload once when a new service worker takes control, so an installed iPhone
+    // Home Screen PWA never stays stuck on an old cached build.
+    let reloading = false;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+      navigator.serviceWorker.register("./sw.js").then((reg) => {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") reg.update().catch(() => {});
+        });
+      }).catch(() => {});
     });
   }
 
