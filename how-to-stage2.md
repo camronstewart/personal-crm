@@ -23,11 +23,13 @@ You have two ways to sign in (90-day sliding session per device):
 
 ## 3. Daily 1-tap workflow
 - **Today tab:** Shows birthdays, holidays, and overdue check-ins in priority order.
-  - Tap any draft message to edit it inline before sending.
+  - If a contact has recent conversation context, tap **Last talked about (N)** to expand up to 5 snippets (collapsed by default).
+  - An **AI draft** badge appears when the drafting bot wrote the message; **Edited** appears after you save a manual change.
+  - Tap any draft message to edit it inline before sending. **Reset to template** restores the warm template for AI or edited drafts.
   - Tap **Open in iMessage** to launch the native 1:1 thread with your draft pre-filled (nothing is auto-sent). When you switch back, tap **✓ Mark sent** (or let the next Mac sync auto-close it).
   - For Gmail contacts, tap **Open Gmail draft** to create/update a draft in Gmail Drafts (never sent automatically).
   - Tap **📞 Logged call** or **🤝 Saw in person** for 1-tap touch logging.
   - Tap **Snooze 1w** / **1m** or **⋯** (Copy draft, Edit contact, Dismiss, Mute). You have **10 seconds to Undo** queue actions.
-- **Contacts tab:** Search, filter by tier (`Inner`, `Close`, `Pro`, `Occ`), toggle **Show muted**, add new contacts, edit details/holiday overrides, and view each person's last 5 touches.
+- **Contacts tab:** Search, filter by tier (`Inner`, `Close`, `Pro`, `Occ`), toggle **Show muted**, add new contacts, edit details/holiday overrides, view **Last talked about** snippets when available, and view each person's last 5 touches.
 - **Log tab:** Quickly log a phone call or in-person catch-up with an optional 1-line note.
 - **Settings tab:** Adjust tier cadences, birthday heads-up days, Calendar matching, trigger Gmail/Calendar sync or queue rebuild, and manage/revoke signed-in devices.

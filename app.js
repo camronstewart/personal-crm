@@ -1,4 +1,4 @@
-/* Personal CRM — Stage 2 iPhone-first PWA */
+/* Personal CRM — v2 iPhone-first PWA */
 (function () {
   "use strict";
 
@@ -33,6 +33,8 @@
     editingQueueId: null,
     draftEditText: "",
     draftEditSubject: "",
+    expandedContext: {},
+    resettingQueueId: null,
     contacts: { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false },
     quickLog: { selected: null, q: "", note: "", busy: false },
     settings: { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false },
@@ -74,6 +76,121 @@
   function shortTier(tier) {
     const found = TIERS.find((t) => t.value === tier);
     return found ? found.short : (tier || "");
+  }
+
+  function firstNameOf(item) {
+    if (item && item.first_name) return String(item.first_name).trim();
+    const name = String((item && item.name) || "").trim();
+    return name ? name.split(/\s+/)[0] : "";
+  }
+
+  function todayItemsFromPayload(data) {
+    if (!data) return [];
+    if (Array.isArray(data.items)) return data.items;
+    if (Array.isArray(data.queue)) return data.queue;
+    return [];
+  }
+
+  function normalizeRecentContext(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((row) => row && typeof row === "object").slice(0, 5);
+  }
+
+  function denverYmd(dateObj) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Denver",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      }).format(dateObj);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function formatContextWhen(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 10);
+    const today = denverYmd(new Date());
+    const that = denverYmd(d);
+    if (today && that) {
+      const diffDays = Math.round((Date.parse(today + "T00:00:00Z") - Date.parse(that + "T00:00:00Z")) / 86400000);
+      if (diffDays <= 0) return "Today";
+      if (diffDays === 1) return "1d ago";
+      if (diffDays < 7) return diffDays + "d ago";
+    }
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Denver",
+        month: "short",
+        day: "numeric"
+      }).format(d);
+    } catch (_) {
+      return that || String(iso).slice(0, 10);
+    }
+  }
+
+  function persistTodayCache() {
+    API.setTodayCache({
+      items: state.today.items,
+      summary: state.today.summary || {},
+      upcoming_dates: state.today.upcoming_dates || []
+    });
+  }
+
+  function renderDraftSourceBadge(source) {
+    if (source === "ai_bot") {
+      return '<span class="draft-source-badge is-ai">AI draft</span>';
+    }
+    if (source === "manual") {
+      return '<span class="draft-source-badge is-edited">Edited</span>';
+    }
+    return "";
+  }
+
+  function renderRecentContextStrip(context, opts) {
+    const items = normalizeRecentContext(context);
+    if (items.length === 0) return "";
+    const key = String((opts && opts.key) || "");
+    const firstName = String((opts && opts.firstName) || "").trim();
+    const expanded = Boolean(state.expandedContext[key]);
+    const inboundLabel = firstName || "Them";
+
+    const rows = items.map((row) => {
+      const channel = String(row.channel || "");
+      const direction = String(row.direction || "");
+      const who = direction === "out" ? "You" : inboundLabel;
+      const when = formatContextWhen(row.timestamp_iso);
+      const subject = String(row.subject || "").trim();
+      const snippet = String(row.snippet || "");
+      return (
+        '<div class="recent-context-item">' +
+          '<div class="recent-context-meta">' +
+            (channel ? '<span class="channel-pill">' + esc(channel) + "</span>" : "") +
+            "<span>" + esc(who) + "</span>" +
+            (when ? '<span class="tabular">' + esc(when) + "</span>" : "") +
+          "</div>" +
+          (channel === "Gmail" && subject
+            ? '<p class="recent-context-subject">' + esc(subject) + "</p>"
+            : "") +
+          '<p class="recent-context-snippet">' + esc(snippet) + "</p>" +
+        "</div>"
+      );
+    }).join("");
+
+    return (
+      '<div class="recent-context">' +
+        '<button type="button" class="recent-context-toggle" data-action="toggle-context" data-context-key="' + esc(key) + '" aria-expanded="' + (expanded ? "true" : "false") + '">' +
+          "<span>Last talked about (" + items.length + ")</span>" +
+          '<span class="context-chevron' + (expanded ? " is-open" : "") + '" aria-hidden="true">' + svgChevron() + "</span>" +
+        "</button>" +
+        '<div class="recent-context-panel" data-context-panel="' + esc(key) + '"' + (expanded ? "" : " hidden") + ">" +
+          rows +
+        "</div>" +
+      "</div>"
+    );
   }
 
   function defaultDeviceLabel() {
@@ -215,6 +332,9 @@
   function svgClose() {
     return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
   }
+  function svgChevron() {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+  }
 
   /* ---------- Auth Gate (Q-21, Q-22, Q-23) ---------- */
   API.setAuthInvalidHandler((msg) => {
@@ -346,7 +466,7 @@
     state.tab = "today";
     const cached = API.getTodayCache();
     if (cached && cached.data) {
-      state.today.items = Array.isArray(cached.data.items) ? cached.data.items : [];
+      state.today.items = todayItemsFromPayload(cached.data);
       state.today.summary = cached.data.summary || {};
       state.today.upcoming_dates = Array.isArray(cached.data.upcoming_dates) ? cached.data.upcoming_dates : [];
       state.today.loaded = true;
@@ -363,7 +483,7 @@
     state.today.error = "";
     try {
       const data = await API.call("today.get", {}, { readOnly: true });
-      state.today.items = Array.isArray(data.items) ? data.items : [];
+      state.today.items = todayItemsFromPayload(data);
       state.today.summary = data.summary || {};
       state.today.upcoming_dates = Array.isArray(data.upcoming_dates) ? data.upcoming_dates : [];
       state.today.loaded = true;
@@ -597,6 +717,10 @@
       badgeText = "⏰ " + item.days_overdue + (Number(item.days_overdue) === 1 ? " day overdue" : " days overdue");
     }
 
+    const canReset = item.draft_source === "ai_bot" || item.draft_source === "manual";
+    const isResetting = state.resettingQueueId === item.queue_id;
+    const contextKey = "today:" + String(item.queue_id || "");
+
     const draftSection = isEditing
       ? '<div class="draft-editor">' +
           (item.channel === "Gmail"
@@ -615,6 +739,21 @@
           '<span class="draft-text-preview">' + esc(item.draft_text || "(Tap to write a note)") + "</span>" +
           '<span class="draft-tap-hint">Tap to edit draft</span>' +
         "</button>";
+
+    const draftBlock =
+      '<div class="draft-block">' +
+        '<div class="draft-header">' +
+          '<span class="draft-header-label">Draft</span>' +
+          renderDraftSourceBadge(item.draft_source) +
+        "</div>" +
+        draftSection +
+        (canReset && !isEditing
+          ? '<button type="button" class="btn btn-reset-template" data-action="reset-draft" data-qid="' + qid + '"' +
+              (isResetting ? " disabled" : "") + ">" +
+              (isResetting ? "Resetting…" : "Reset to template") +
+            "</button>"
+          : "") +
+      "</div>";
 
     const primaryAction = isOpened
       ? '<p class="opened-hint">Opened — did you send it?</p>' +
@@ -652,7 +791,8 @@
           '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Quick note (saved for AI drafts)…" aria-label="Quick note for ' + esc(item.name) + '">' +
           '<button type="submit" class="quick-note-btn">Save</button>' +
         "</form>" +
-        draftSection +
+        renderRecentContextStrip(item.recent_context, { key: contextKey, firstName: firstNameOf(item) }) +
+        draftBlock +
         primaryAction +
         '<div class="touch-row">' +
           '<button type="button" class="btn btn-secondary" data-action="log-call" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">📞 Logged call</button>' +
@@ -876,6 +1016,46 @@
     return state.today.items.find((i) => i.queue_id === qid);
   }
 
+  function toggleRecentContext(toggleEl) {
+    if (!toggleEl) return;
+    const key = toggleEl.getAttribute("data-context-key") || "";
+    if (!key) return;
+    state.expandedContext[key] = !state.expandedContext[key];
+    const expanded = Boolean(state.expandedContext[key]);
+    toggleEl.setAttribute("aria-expanded", expanded ? "true" : "false");
+    const root = toggleEl.closest(".recent-context") || toggleEl.parentElement;
+    const panel = root ? root.querySelector("[data-context-panel]") : null;
+    if (panel) {
+      if (expanded) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "");
+    }
+    const chev = toggleEl.querySelector(".context-chevron");
+    if (chev) chev.classList.toggle("is-open", expanded);
+  }
+
+  async function handleResetDraft(qid) {
+    const item = findTodayItem(qid);
+    if (!item || state.resettingQueueId) return;
+    state.resettingQueueId = qid;
+    render();
+    try {
+      const res = await runActionWithStatus(() => API.call("queue.reset_draft", { queue_id: qid }));
+      const current = findTodayItem(qid);
+      if (current) {
+        if (res && res.draft_text !== undefined) current.draft_text = res.draft_text;
+        if (res && res.draft_subject !== undefined) current.draft_subject = res.draft_subject;
+        current.draft_source = (res && res.draft_source) || "template";
+      }
+      persistTodayCache();
+      showToast("Draft reset to template");
+    } catch (_) {
+    } finally {
+      state.resettingQueueId = null;
+      if (state.editingQueueId === qid) state.editingQueueId = null;
+      render();
+    }
+  }
+
   function handleOpenImessage(qid) {
     const item = findTodayItem(qid);
     if (!item || !item.phone_e164) {
@@ -1033,6 +1213,7 @@
       muted: false
     };
     let recentTouches = [];
+    let recentContext = [];
 
     if (contactId) {
       openSheetModal("Loading contact…", '<div class="skeleton"></div>');
@@ -1040,6 +1221,9 @@
         const res = await API.call("contact.get", { contact_id: contactId }, { readOnly: true });
         if (res && res.contact) contact = res.contact;
         recentTouches = (res && res.recent_touches) || [];
+        recentContext = normalizeRecentContext(
+          (contact && contact.recent_context) || (res && res.recent_context)
+        );
       } catch (err) {
         closeModal();
         showToast(err.message || "Could not load contact.");
@@ -1087,6 +1271,12 @@
         "</div>" +
         '<div class="field"><label for="ce-spouse">Spouse / kids</label><input id="ce-spouse" type="text" value="' + esc(contact.spouse_kids) + '"></div>' +
         '<div class="field"><label for="ce-note">Context note</label><textarea id="ce-note" placeholder="How you know them, interests, recent life updates…">' + esc(contact.context_note) + "</textarea></div>" +
+        (contactId
+          ? renderRecentContextStrip(recentContext, {
+              key: "contact:" + String(contactId),
+              firstName: firstNameOf(contact)
+            })
+          : "") +
         '<div class="field"><label for="ce-hol-mode">Holidays</label>' +
           '<select id="ce-hol-mode">' +
             '<option value="DEFAULT"' + (holMode === "DEFAULT" ? " selected" : "") + '>Tier default</option>' +
@@ -1128,6 +1318,13 @@
       holSel.addEventListener("change", () => {
         holPicks.style.display = holSel.value === "CUSTOM" ? "grid" : "none";
       });
+
+      const contextToggle = body.querySelector("[data-action='toggle-context']");
+      if (contextToggle) {
+        contextToggle.addEventListener("click", () => {
+          toggleRecentContext(contextToggle);
+        });
+      }
 
       const form = body.querySelector("#contact-editor-form");
       const errBox = body.querySelector("#ce-error");
@@ -1442,7 +1639,11 @@
         const cid = el.getAttribute("data-cid");
         const name = el.getAttribute("data-name");
 
-        if (act === "start-edit") {
+        if (act === "toggle-context") {
+          toggleRecentContext(el);
+        } else if (act === "reset-draft") {
+          await handleResetDraft(qid);
+        } else if (act === "start-edit") {
           const item = findTodayItem(qid);
           if (!item) return;
           state.editingQueueId = qid;
@@ -1469,7 +1670,9 @@
           if (item) {
             item.draft_text = newText;
             if (subj) item.draft_subject = subj.value.trim();
+            item.draft_source = "manual";
           }
+          persistTodayCache();
           state.editingQueueId = null;
           render();
         } else if (act === "open-imessage") {
