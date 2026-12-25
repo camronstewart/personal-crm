@@ -73,7 +73,15 @@ function buildTemplateDraft_(templates, contact, triggerType, channel, year, hol
 
   if (!chosen) {
     var fallback = 'Hey ' + vars.first + ', hope you are doing well!';
-    return { text: fallback.replace(/\s+/g, ' ').trim(), subject: channel === 'Gmail' ? 'Checking in' : '' };
+    var subj = 'Checking in';
+    if (triggerType === 'anniversary') {
+      fallback = 'Happy Anniversary ' + vars.first + '! Hope you two have a wonderful day celebrating.';
+      subj = 'Happy Anniversary!';
+    } else if (triggerType === 'birthday') {
+      fallback = 'Happy Birthday ' + vars.first + '! Hope you have an awesome day.';
+      subj = 'Happy Birthday!';
+    }
+    return { text: fallback.replace(/\s+/g, ' ').trim(), subject: channel === 'Gmail' ? subj : '' };
   }
 
   return {
@@ -148,6 +156,7 @@ function handleDraftPull_(ss) {
   var byId = {};
   for (var i = 0; i < contacts.length; i++) byId[contacts[i].contact_id] = contacts[i];
 
+  var contextMap = getRecentContextByContactMap_(ss);
   var items = [];
   for (var j = 0; j < qRows.length; j++) {
     var q = qRows[j];
@@ -161,8 +170,13 @@ function handleDraftPull_(ss) {
       tier: c.tier,
       trigger_type: q.trigger_type,
       channel: q.channel,
+      birthday: c.birthday || '',
+      anniversary: c.anniversary || '',
       spouse_kids: c.spouse_kids,
       context_note: c.context_note,
+      draft_source: q.draft_source || 'template',
+      last_touch_at: c.last_touched_at || '',
+      recent_context: contextMap[String(q.contact_id)] || [],
       current_draft_text: q.draft_text,
       current_draft_subject: q.draft_subject
     });

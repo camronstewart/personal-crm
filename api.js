@@ -16,7 +16,249 @@
     return window.CRM_CONFIG || { WEB_APP_URL: "", OAUTH_CLIENT_ID: "" };
   }
 
+
+  const IS_DEMO = (function () {
+    try {
+      return new URLSearchParams(window.location.search).get("demo") === "1";
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  const DEMO_STATE = {
+    contacts: [
+      {
+        contact_id: "P-001", name: "EXAMPLE Alex Rivera", first_name: "Alex",
+        phone_raw: "(801) 555-0101", phone_e164: "+18015550101", alt_phones_e164: "",
+        email: "alex@example.com", alt_emails: "", preferred_channel: "iMessage",
+        tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
+        birthday: "1990-12-24", anniversary: "2018-12-28",
+        spouse_kids: "Sam", context_note: "College roommate · loves hiking",
+        holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-11-10T10:00:00-07:00", last_touched_channel: "imessage",
+        days_since: 44, overdue: true
+      },
+      {
+        contact_id: "P-002", name: "EXAMPLE Jordan Lee", first_name: "Jordan",
+        phone_raw: "(801) 555-0102", phone_e164: "+18015550102", alt_phones_e164: "",
+        email: "jordan@example.com", alt_emails: "", preferred_channel: "Gmail",
+        tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
+        birthday: "01-03", anniversary: "",
+        spouse_kids: "", context_note: "Work mentor · startup advisor",
+        holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-10-01T10:00:00-07:00", last_touched_channel: "gmail",
+        days_since: 84, overdue: true
+      },
+      {
+        contact_id: "P-003", name: "EXAMPLE Casey Morgan", first_name: "Casey",
+        phone_raw: "(801) 555-0103", phone_e164: "+18015550103", alt_phones_e164: "",
+        email: "casey@example.com", alt_emails: "", preferred_channel: "iMessage",
+        tier: "Professional Network", cadence_days: 120, cadence_days_override: "",
+        birthday: "05-14", anniversary: "01-06",
+        spouse_kids: "", context_note: "Work peer · church friend",
+        holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-12-10T10:00:00-07:00", last_touched_channel: "imessage",
+        days_since: 14, overdue: false
+      }
+    ],
+    items: [
+      {
+        queue_id: "Q-demo1", contact_id: "P-001", name: "EXAMPLE Alex Rivera",
+        trigger_type: "birthday", badge: "🎂 Birthday", due_date: "2026-12-24",
+        days_overdue: 0, channel: "iMessage", phone_e164: "+18015550101", email: "alex@example.com",
+        draft_text: "Happy Birthday Alex! Hope you and Sam have an awesome day.",
+        draft_subject: "", status: "pending", draft_source: "template",
+        last_touched_at: "2026-11-10T10:00:00-07:00",
+        context_note: "College roommate · loves hiking",
+        tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
+        birthday: "1990-12-24", anniversary: "2018-12-28", recent_context: []
+      },
+      {
+        queue_id: "Q-demo2", contact_id: "P-002", name: "EXAMPLE Jordan Lee",
+        trigger_type: "overdue", badge: "⏰ Overdue", due_date: "2026-12-24",
+        days_overdue: 9, channel: "Gmail", phone_e164: "+18015550102", email: "jordan@example.com",
+        draft_text: "Hey Jordan, been a little while — how are things going?",
+        draft_subject: "Checking in", status: "pending", draft_source: "template",
+        last_touched_at: "2026-10-01T10:00:00-07:00",
+        context_note: "Work mentor · startup advisor",
+        tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
+        birthday: "01-03", anniversary: "", recent_context: []
+      }
+    ],
+    upcoming_dates: [
+      { contact_id: "P-001", person_id: "P-001", display_name: "EXAMPLE Alex Rivera", first_name: "Alex", kind: "birthday", date_mmdd: "12-24", date_ymd: "2026-12-24", days_until: 0 },
+      { contact_id: "P-001", person_id: "P-001", display_name: "EXAMPLE Alex Rivera", first_name: "Alex", kind: "anniversary", date_mmdd: "12-28", date_ymd: "2026-12-28", days_until: 4 },
+      { contact_id: "P-002", person_id: "P-002", display_name: "EXAMPLE Jordan Lee", first_name: "Jordan", kind: "birthday", date_mmdd: "01-03", date_ymd: "2027-01-03", days_until: 10 },
+      { contact_id: "P-003", person_id: "P-003", display_name: "EXAMPLE Casey Morgan", first_name: "Casey", kind: "anniversary", date_mmdd: "01-06", date_ymd: "2027-01-06", days_until: 13 }
+    ],
+    config: {
+      cadence_inner_circle: "30", cadence_close: "75", cadence_professional: "120",
+      birthday_headsup_days: "2", calendar_match_enabled: "TRUE",
+      last_mac_sync_at: "2026-12-24T09:24:00-07:00", last_gmail_sync_at: "2026-12-24T19:44:00-07:00"
+    }
+  };
+
+  async function demoCall(action, payload) {
+    const p = payload || {};
+    if (action === "today.get") {
+      return {
+        items: DEMO_STATE.items.filter((i) => i.status === "pending" || i.status === "opened"),
+        summary: {
+          due_today_count: DEMO_STATE.items.filter((i) => i.status === "pending" || i.status === "opened").length,
+          last_mac_sync_at: DEMO_STATE.config.last_mac_sync_at,
+          last_gmail_sync_at: DEMO_STATE.config.last_gmail_sync_at,
+          mac_sync_stale: false,
+          next_holiday: "Christmas (2026-12-25)"
+        },
+        upcoming_dates: DEMO_STATE.upcoming_dates.slice()
+      };
+    }
+    if (action === "contacts.list") {
+      let list = DEMO_STATE.contacts.slice();
+      if (!p.include_muted) list = list.filter((c) => !c.muted);
+      if (p.tier) list = list.filter((c) => c.tier === p.tier);
+      if (p.q) {
+        const q = String(p.q).toLowerCase();
+        list = list.filter((c) => (c.name + " " + c.context_note + " " + c.email + " " + c.phone_e164).toLowerCase().includes(q));
+      }
+      return { contacts: list, count: list.length };
+    }
+    if (action === "contact.get") {
+      const c = DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id);
+      if (!c) throw new CrmApiError("NOT_FOUND", "Contact not found");
+      return { contact: Object.assign({}, c), recent_touches: [], recent_context: [] };
+    }
+    if (action === "contact.save" || action === "contact.add" || action === "contact.update") {
+      let c = p.contact_id ? DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id) : null;
+      if (c) {
+        Object.assign(c, p, {
+          cadence_days: p.cadence_days_override ? Number(p.cadence_days_override) : (c.cadence_days || 75)
+        });
+        DEMO_STATE.items.forEach((it) => {
+          if (it.contact_id === c.contact_id) {
+            it.tier = c.tier;
+            it.cadence_days = c.cadence_days;
+            it.cadence_days_override = c.cadence_days_override || "";
+            it.context_note = c.context_note || "";
+            it.birthday = c.birthday || "";
+            it.anniversary = c.anniversary || "";
+          }
+        });
+      } else {
+        const nextNum = DEMO_STATE.contacts.length + 1;
+        c = {
+          contact_id: "P-" + String(nextNum).padStart(3, "0"),
+          name: p.name || "New Contact",
+          first_name: String(p.name || "New").split(/\s+/)[0],
+          phone_raw: p.phone_raw || p.phone || "",
+          phone_e164: p.phone_e164 || p.phone_raw || "",
+          alt_phones_e164: p.alt_phones_e164 || "",
+          email: p.email || "",
+          alt_emails: p.alt_emails || "",
+          preferred_channel: p.preferred_channel || "iMessage",
+          tier: p.tier || "Close Friends & Family",
+          cadence_days: p.cadence_days_override ? Number(p.cadence_days_override) : 75,
+          cadence_days_override: p.cadence_days_override || "",
+          birthday: p.birthday || "",
+          anniversary: p.anniversary || "",
+          spouse_kids: p.spouse_kids || "",
+          context_note: p.context_note || "",
+          holiday_override: p.holiday_override || "",
+          muted: Boolean(p.muted),
+          snoozed_until: "",
+          last_touched_at: "",
+          days_since: 0,
+          overdue: false
+        };
+        DEMO_STATE.contacts.push(c);
+      }
+      return { contact: c };
+    }
+    if (action === "contact.note") {
+      const c = DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id);
+      if (!c) throw new CrmApiError("NOT_FOUND", "Contact not found");
+      const stamped = "[2026-12-24] " + String(p.note || "").trim();
+      c.context_note = c.context_note ? (stamped + "\n" + c.context_note) : stamped;
+      DEMO_STATE.items.forEach((it) => { if (it.contact_id === c.contact_id) it.context_note = c.context_note; });
+      return { contact_id: c.contact_id, context_note: c.context_note, added_note: stamped };
+    }
+    if (action === "contact.snooze") {
+      const until = p.period === "1m" ? "2027-01-24" : "2026-12-31";
+      const c = DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id);
+      if (c) c.snoozed_until = until;
+      const ids = [];
+      DEMO_STATE.items.forEach((it) => {
+        if (it.contact_id === p.contact_id && (it.status === "pending" || it.status === "opened")) {
+          it.status = "snoozed";
+          ids.push(it.queue_id);
+        }
+      });
+      return { contact_id: p.contact_id, snoozed_until: until, snoozed_queue_ids: ids };
+    }
+    if (action === "queue.snooze" || action === "queue.mark_sent" || action === "queue.dismiss") {
+      const it = DEMO_STATE.items.find((x) => x.queue_id === p.queue_id);
+      if (it) it.status = action === "queue.snooze" ? "snoozed" : (action === "queue.mark_sent" ? "sent" : "dismissed");
+      return { queue_id: p.queue_id, status: it ? it.status : "done" };
+    }
+    if (action === "queue.edit_draft") {
+      const it = DEMO_STATE.items.find((x) => x.queue_id === p.queue_id);
+      if (it) { it.draft_text = p.draft_text; it.draft_source = "manual"; }
+      return { queue_id: p.queue_id, draft_source: "manual" };
+    }
+    if (action === "dates.queue_today") {
+      return { date: "2026-12-24", queued_birthdays: 0, queued_anniversaries: 0, skipped_existing: 1, queued_ids: [] };
+    }
+    if (action === "campaign.preview" || action === "campaign.queue") {
+      const tiers = Array.isArray(p.tiers) ? p.tiers : [];
+      const tags = Array.isArray(p.tags) ? p.tags.map((t) => String(t).toLowerCase()).filter(Boolean) : [];
+      const matched = DEMO_STATE.contacts.filter((c) => {
+        if (c.muted) return false;
+        if (tiers.length > 0 && !tiers.includes(c.tier)) return false;
+        if (tags.length > 0) {
+          const hay = (c.context_note || "").toLowerCase();
+          if (!tags.some((tg) => hay.includes(tg))) return false;
+        }
+        return true;
+      });
+      const tpl = p.custom_message || "Happy New Year {first_name}! Hope this year brings great things.";
+      const sample = tpl.replace(/\{first_name\}/g, matched[0] ? matched[0].first_name : "Friend");
+      if (action === "campaign.preview") {
+        return {
+          occasion: p.occasion || "new_years",
+          label: p.occasion || "New Year's",
+          match_count: matched.length,
+          will_queue_count: matched.length,
+          already_queued_count: 0,
+          manual_protected_count: 0,
+          preview_names: matched.slice(0, 8).map((c) => c.name),
+          sample_draft: sample
+        };
+      }
+      const qids = [];
+      matched.forEach((c, idx) => {
+        const qid = "Q-camp-" + Date.now() + "-" + idx;
+        qids.push(qid);
+        DEMO_STATE.items.push({
+          queue_id: qid, contact_id: c.contact_id, name: c.name,
+          trigger_type: "campaign", badge: "📣 Campaign", due_date: "2026-12-24",
+          days_overdue: 0, channel: c.preferred_channel || "iMessage",
+          phone_e164: c.phone_e164, email: c.email,
+          draft_text: tpl.replace(/\{first_name\}/g, c.first_name),
+          draft_subject: "", status: "pending", draft_source: "template",
+          last_touched_at: c.last_touched_at, context_note: c.context_note,
+          tier: c.tier, cadence_days: c.cadence_days, cadence_days_override: c.cadence_days_override || "",
+          birthday: c.birthday, anniversary: c.anniversary, recent_context: []
+        });
+      });
+      return { occasion: p.occasion || "new_years", queued: qids.length, skipped_existing: 0, skipped_manual: 0, queue_ids: qids };
+    }
+    if (action === "config.get") return { config: DEMO_STATE.config };
+    if (action === "auth.devices") return { devices: [] };
+    return { ok: true };
+  }
+
   function getSession() {
+    if (IS_DEMO) return { token: "demo", device_id: "demo", label: "Demo iPhone" };
     try {
       const raw = localStorage.getItem(SESSION_KEY);
       if (!raw) return null;
@@ -101,6 +343,7 @@
   let onAuthInvalid = null;
 
   async function call(action, payload, options) {
+    if (IS_DEMO) return demoCall(action, payload);
     const cfg = getConfig();
     if (!cfg.WEB_APP_URL) {
       throw new CrmApiError("CONFIG", "WEB_APP_URL is not configured.");

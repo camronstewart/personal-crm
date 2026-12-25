@@ -4,6 +4,14 @@
 
 function badgeForTrigger_(triggerType, triggerKey) {
   if (triggerType === 'birthday') return '🎂 Birthday';
+  if (triggerType === 'anniversary') return '💍 Anniversary';
+  if (triggerType === 'campaign') {
+    var ck = String(triggerKey || '');
+    if (ck.indexOf('new_years') !== -1) return '🎆 New Year';
+    if (ck.indexOf('thanksgiving') !== -1) return '🦃 Thanksgiving';
+    if (ck.indexOf('christmas') !== -1) return '🎄 Christmas';
+    return '📣 Campaign';
+  }
   if (triggerType === 'birthday_heads_up') return '🎂-2d Heads-up';
   if (triggerType === 'holiday') {
     var k = String(triggerKey || '');
@@ -19,8 +27,8 @@ function badgeForTrigger_(triggerType, triggerKey) {
 }
 
 function triggerSortRank_(triggerType) {
-  if (triggerType === 'birthday') return 1;
-  if (triggerType === 'holiday') return 2;
+  if (triggerType === 'birthday' || triggerType === 'anniversary') return 1;
+  if (triggerType === 'holiday' || triggerType === 'campaign') return 2;
   if (triggerType === 'birthday_heads_up') return 3;
   return 4;
 }

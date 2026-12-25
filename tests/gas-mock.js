@@ -70,6 +70,7 @@ class MockSheet {
   }
   getMaxRows() { return Math.max(this.maxRows, this.grid.length); }
   insertRowsAfter(pos, count) { this.maxRows = Math.max(this.maxRows, pos + count); }
+  setFrozenRows(n) { this.frozenRows = n; }
   getRange(a, b, c, d) {
     if (typeof a === 'string') {
       const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(a);
@@ -98,6 +99,7 @@ class MockSpreadsheet {
     return sh;
   }
   getSheetByName(name) { return this.sheets[name] || null; }
+  insertSheet(name) { const sh = new MockSheet(name); this.sheets[name] = sh; return sh; }
 }
 
 function createGasEnv(ss, propsInit = {}) {

@@ -29,6 +29,23 @@
       "  AND m.date > 0;"
     ].join("\n"),
 
+    MESSAGES_CONTEXT_1TO1: [
+      "SELECT m.ROWID AS rowid, m.guid AS guid, h.id AS handle_id, m.is_from_me AS is_from_me, m.date AS date, m.text AS text,",
+      "       CASE WHEN (m.text IS NULL OR length(trim(m.text)) = 0) THEN hex(m.attributedBody) ELSE NULL END AS attr_hex",
+      "FROM message m",
+      "JOIN handle h ON h.ROWID = m.handle_id",
+      "JOIN chat_message_join cmj ON cmj.message_id = m.ROWID",
+      "JOIN chat c ON c.ROWID = cmj.chat_id",
+      "WHERE c.style = 45",
+      "  AND (SELECT COUNT(*) FROM chat_handle_join chj WHERE chj.chat_id = c.ROWID) = 1",
+      "  AND COALESCE(m.item_type, 0) = 0",
+      "  AND (COALESCE(m.associated_message_type, 0) < 2000 OR COALESCE(m.associated_message_type, 0) >= 4000)",
+      "  AND m.date > 0",
+      "  AND ((m.text IS NOT NULL AND length(trim(m.text)) > 0) OR m.attributedBody IS NOT NULL)",
+      "ORDER BY m.date DESC",
+      "LIMIT 5000;"
+    ].join("\n"),
+
     CALLS_TEMPLATE: [
       "SELECT hex(ZADDRESS) AS ZADDRESS_HEX, ZDATE, ZDURATION, ZORIGINATED, ZANSWERED, ZCALLTYPE, ZSERVICE_PROVIDER",
       "FROM ZCALLRECORD",
@@ -57,6 +74,12 @@
       "SELECT ZOWNER, ZLABEL, ZNAME",
       "FROM ZABCDRELATEDNAME",
       "WHERE ZNAME IS NOT NULL;"
+    ].join("\n"),
+
+    AB_DATES: [
+      "SELECT ZOWNER, ZLABEL, ZDATE",
+      "FROM ZABCDCUSTOMDATE",
+      "WHERE ZDATE IS NOT NULL;"
     ].join("\n")
   };
 
@@ -684,6 +707,271 @@
     return scored.slice(0, maxCandidates);
   }
 
+
+  function decodeUtf8Bytes(bytes) {
+    let out = "";
+    let i = 0;
+    while (i < bytes.length) {
+      const b0 = bytes[i];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+        i += 1;
+      } else if ((b0 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+        const b1 = bytes[i + 1];
+        if ((b1 & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+          out += String.fromCharCode(cp);
+          i += 2;
+        } else {
+          i += 1;
+        }
+      } else if ((b0 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+        const b1 = bytes[i + 1];
+        const b2 = bytes[i + 2];
+        if ((b1 & 0xc0) === 0x80 && (b2 & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+          out += String.fromCharCode(cp);
+          i += 3;
+        } else {
+          i += 1;
+        }
+      } else if ((b0 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+        const b1 = bytes[i + 1];
+        const b2 = bytes[i + 2];
+        const b3 = bytes[i + 3];
+        if ((b1 & 0xc0) === 0x80 && (b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
+          const cp =
+            ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+          if (cp >= 0x10000 && cp <= 0x10ffff) {
+            const u = cp - 0x10000;
+            out += String.fromCharCode(0xd800 | (u >> 10), 0xdc00 | (u & 0x3ff));
+          }
+          i += 4;
+        } else {
+          i += 1;
+        }
+      } else {
+        i += 1;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Pure-JS fallback extractor for macOS Ventura/Sonoma NSArchiver typedstream attributedBody hex.
+   * Extracts the UTF-8 payload following the NSString marker + '+' (0x2B) length prefix.
+   */
+  function decodeAttributedBodyHexFallback(hexStr) {
+    if (!hexStr) return "";
+    const clean = String(hexStr).trim();
+    if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) return "";
+    const bytes = [];
+    for (let i = 0; i < clean.length; i += 2) {
+      bytes.push(parseInt(clean.slice(i, i + 2), 16));
+    }
+    // Find "NSString" (4E 53 53 74 72 69 6E 67)
+    const marker = [0x4e, 0x53, 0x53, 0x74, 0x72, 0x69, 0x6e, 0x67];
+    let pos = -1;
+    for (let i = 0; i <= bytes.length - marker.length; i++) {
+      let ok = true;
+      for (let m = 0; m < marker.length; m++) {
+        if (bytes[i + m] !== marker[m]) { ok = false; break; }
+      }
+      if (ok) { pos = i + marker.length; break; }
+    }
+    if (pos === -1) return "";
+
+    // Find '+' (0x2B) within next 32 bytes
+    let plusIdx = -1;
+    const scanEnd = Math.min(bytes.length - 2, pos + 32);
+    for (let j = pos; j < scanEnd; j++) {
+      if (bytes[j] === 0x2b) { plusIdx = j; break; }
+    }
+    if (plusIdx === -1) return "";
+
+    let lenIdx = plusIdx + 1;
+    if (lenIdx >= bytes.length) return "";
+    let strLen = 0;
+    let startIdx = 0;
+    const b = bytes[lenIdx];
+    if (b < 0x80) {
+      strLen = b;
+      startIdx = lenIdx + 1;
+    } else if (b === 0x81 && lenIdx + 2 < bytes.length) {
+      strLen = bytes[lenIdx + 1] | (bytes[lenIdx + 2] << 8);
+      startIdx = lenIdx + 3;
+    } else if (b === 0x82 && lenIdx + 4 < bytes.length) {
+      strLen =
+        (bytes[lenIdx + 1]) |
+        (bytes[lenIdx + 2] << 8) |
+        (bytes[lenIdx + 3] << 16) |
+        (bytes[lenIdx + 4] << 24);
+      startIdx = lenIdx + 5;
+    } else {
+      return "";
+    }
+    if (strLen <= 0 || startIdx + strLen > bytes.length) return "";
+    return decodeUtf8Bytes(bytes.slice(startIdx, startIdx + strLen));
+  }
+
+  function cleanContextSnippet(raw, maxLen) {
+    const limit = maxLen || 240;
+    if (raw === null || raw === undefined) return "";
+    let s = String(raw)
+      .replace(/[\u0000-\u001F\u007F\uFFFC]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return "";
+    if (s.length > limit) {
+      s = s.slice(0, limit - 1).trim() + "\u2026";
+    }
+    return s;
+  }
+
+  /**
+   * Bounded v2 snippet extractor: keeps strictly the 5 newest non-empty 1:1 iMessages
+   * per matched curated contact_id, trimmed to <=240 chars single-line.
+   */
+  function extractRecentContextMessages(msgRows, matcher, options) {
+    const opts = options || {};
+    const maxPerContact = opts.maxPerContact || 5;
+    const maxSnippetLen = opts.maxSnippetLen || 240;
+    const decodeAttrHex = typeof opts.decodeAttrHex === "function"
+      ? opts.decodeAttrHex
+      : decodeAttributedBodyHexFallback;
+
+    const byContact = Object.create(null);
+    const seenKeys = Object.create(null);
+
+    for (let i = 0; i < (msgRows || []).length; i++) {
+      const row = msgRows[i];
+      if (!row) continue;
+      const handle = row.handle_id !== undefined ? row.handle_id : row.id;
+      const matchedCids = Array.from(matchHandle(handle, matcher));
+      if (!matchedCids || matchedCids.length === 0) continue;
+
+      const dt = appleMessageDateToDate(row.date);
+      if (!dt) continue;
+
+      let rawText = row.text !== null && row.text !== undefined ? String(row.text) : "";
+      if (!rawText.trim() && row.attr_hex) {
+        try {
+          rawText = decodeAttrHex(String(row.attr_hex)) || "";
+        } catch (_) {
+          rawText = "";
+        }
+      }
+      const snippet = cleanContextSnippet(rawText, maxSnippetLen);
+      if (!snippet) continue;
+
+      const direction = Number(row.is_from_me) === 1 ? "out" : "in";
+      const iso = mtIso(dt);
+      const ts = dt.getTime();
+      const baseKey = row.guid ? String(row.guid) : String(row.rowid || row.ROWID || ts);
+
+      for (let ci = 0; ci < matchedCids.length; ci++) {
+        const cid = matchedCids[ci];
+        const sk = "imsg:" + baseKey + (matchedCids.length > 1 ? (":" + cid) : "");
+        if (seenKeys[sk]) continue;
+        seenKeys[sk] = true;
+        if (!byContact[cid]) byContact[cid] = [];
+        byContact[cid].push({
+          contact_id: cid,
+          channel: "iMessage",
+          direction: direction,
+          timestamp_iso: iso,
+          _ts: ts,
+          snippet: snippet,
+          subject: "",
+          source_key: sk
+        });
+      }
+    }
+
+    const out = [];
+    const cids = Object.keys(byContact).sort();
+    for (let i = 0; i < cids.length; i++) {
+      const list = byContact[cids[i]];
+      list.sort((a, b) => (b._ts !== a._ts ? b._ts - a._ts : (a.source_key < b.source_key ? 1 : -1)));
+      const top = list.slice(0, maxPerContact);
+      for (let j = 0; j < top.length; j++) {
+        const item = top[j];
+        out.push({
+          contact_id: item.contact_id,
+          channel: item.channel,
+          direction: item.direction,
+          timestamp_iso: item.timestamp_iso,
+          snippet: item.snippet,
+          subject: "",
+          source_key: item.source_key
+        });
+      }
+    }
+    return out;
+  }
+
+
+  /**
+   * v3: Extract curated-only contact birthdays (ZABCDRECORD.ZBIRTHDAY) and
+   * anniversaries (ZABCDCUSTOMDATE where ZLABEL contains 'anniversary')
+   * matched strictly against contacts returned by sync.lookup.
+   */
+  function extractContactDates(abDbsData, matcher) {
+    const byContactId = new Map();
+    for (let d = 0; d < (abDbsData || []).length; d++) {
+      const db = abDbsData[d] || {};
+      const phonesByOwner = new Map();
+      for (let i = 0; i < (db.phones || []).length; i++) {
+        const row = db.phones[i];
+        if (!phonesByOwner.has(row.ZOWNER)) phonesByOwner.set(row.ZOWNER, []);
+        phonesByOwner.get(row.ZOWNER).push(String(row.ZFULLNUMBER));
+      }
+      const emailsByOwner = new Map();
+      for (let i = 0; i < (db.emails || []).length; i++) {
+        const row = db.emails[i];
+        if (!emailsByOwner.has(row.ZOWNER)) emailsByOwner.set(row.ZOWNER, []);
+        emailsByOwner.get(row.ZOWNER).push(String(row.ZADDRESSNORMALIZED));
+      }
+      const annivByOwner = new Map();
+      for (let i = 0; i < (db.dates || []).length; i++) {
+        const row = db.dates[i];
+        const lbl = cleanRelatedLabel(row.ZLABEL);
+        if (lbl.indexOf("anniversary") !== -1) {
+          const fmt = formatAbBirthday(row.ZDATE);
+          if (fmt && !annivByOwner.has(row.ZOWNER)) {
+            annivByOwner.set(row.ZOWNER, fmt);
+          }
+        }
+      }
+
+      for (let i = 0; i < (db.records || []).length; i++) {
+        const r = db.records[i];
+        const bday = formatAbBirthday(r.ZBIRTHDAY);
+        const anniv = annivByOwner.get(r.Z_PK) || "";
+        if (!bday && !anniv) continue;
+
+        const handles = (phonesByOwner.get(r.Z_PK) || []).concat(emailsByOwner.get(r.Z_PK) || []);
+        const matchedIds = new Set();
+        for (let h = 0; h < handles.length; h++) {
+          const ids = matchHandle(handles[h], matcher);
+          ids.forEach((id) => matchedIds.add(id));
+        }
+        matchedIds.forEach((cid) => {
+          const cur = byContactId.get(cid) || { contact_id: cid, birthday: "", anniversary: "" };
+          if (!cur.birthday && bday) cur.birthday = bday;
+          if (!cur.anniversary && anniv) cur.anniversary = anniv;
+          byContactId.set(cid, cur);
+        });
+      }
+    }
+    const out = [];
+    byContactId.forEach((v) => {
+      if (v.birthday || v.anniversary) out.push(v);
+    });
+    out.sort((a, b) => String(a.contact_id).localeCompare(String(b.contact_id)));
+    return out;
+  }
+
   const exportsObj = {
     APPLE_EPOCH_UNIX,
     MT_TIMEZONE,
@@ -712,7 +1000,11 @@
     reduceTouchesPerDay,
     formatAbBirthday,
     cleanRelatedLabel,
-    extractShortlistCandidates
+    extractShortlistCandidates,
+    decodeAttributedBodyHexFallback,
+    cleanContextSnippet,
+    extractRecentContextMessages,
+    extractContactDates
   };
 
   if (typeof module !== "undefined" && module.exports) {

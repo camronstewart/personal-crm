@@ -53,7 +53,7 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   var expiredCount = 0;
   for (var i = 0; i < qRows.length; i++) {
     var q = qRows[i];
-    if ((q.trigger_type === 'birthday' || q.trigger_type === 'birthday_heads_up' || q.trigger_type === 'holiday') &&
+    if ((q.trigger_type === 'birthday' || q.trigger_type === 'anniversary' || q.trigger_type === 'birthday_heads_up' || q.trigger_type === 'holiday') &&
         (q.status === 'pending' || q.status === 'opened' || q.status === 'snoozed') &&
         String(q.due_date) < todayYmd) {
       qSh.getRange(q._row, 11).setValue('expired');
@@ -124,7 +124,7 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   }
 
   var toAppend = [];
-  var counts = { birthday: 0, holiday: 0, birthday_heads_up: 0, overdue: 0, expired: expiredCount, superseded: 0, stale_closed: staleClosed };
+  var counts = { birthday: 0, anniversary: 0, holiday: 0, birthday_heads_up: 0, overdue: 0, expired: expiredCount, superseded: 0, stale_closed: staleClosed };
 
   for (var ci = 0; ci < contacts.length; ci++) {
     var c = contacts[ci];
@@ -154,6 +154,32 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
         qSh.getRange(ov1._row, 11).setValue('dismissed');
         qSh.getRange(ov1._row, 14).setValue(nowIso);
         qSh.getRange(ov1._row, 15).setValue('superseded');
+        delete openOverdueByCid[c.contact_id];
+        counts.superseded++;
+      }
+    }
+
+    // Priority 1b: Anniversary day-of
+    var annivThisYear = birthdayInYear_(c.anniversary, todayYear);
+    if (annivThisYear === todayYmd) {
+      var aKey = 'anniv:' + c.contact_id + ':' + todayYear;
+      if (!existingKeys[aKey]) {
+        var aDraft = buildTemplateDraft_(templates, c, 'anniversary', channel, todayYear, '');
+        toAppend.push(rowToArray_('DraftQueue', {
+          queue_id: genQueueId_(), contact_id: c.contact_id, trigger_type: 'anniversary', trigger_key: aKey,
+          due_date: todayYmd, channel: channel, draft_text: aDraft.text, draft_subject: aDraft.subject,
+          draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+          created_at: nowIso, updated_at: nowIso, closed_reason: ''
+        }));
+        existingKeys[aKey] = true;
+        counts.anniversary++;
+      }
+      createdTodayForContact = true;
+      if (openOverdueByCid[c.contact_id]) {
+        var ovA = openOverdueByCid[c.contact_id];
+        qSh.getRange(ovA._row, 11).setValue('dismissed');
+        qSh.getRange(ovA._row, 14).setValue(nowIso);
+        qSh.getRange(ovA._row, 15).setValue('superseded');
         delete openOverdueByCid[c.contact_id];
         counts.superseded++;
       }
@@ -317,6 +343,43 @@ function handleQueueDismiss_(ss, actor, req) {
   return { queue_id: q.queue_id, status: 'dismissed' };
 }
 
+function handleQueueResetDraft_(ss, actor, req) {
+  var q = findQueueRow_(ss, req.queue_id);
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var contact = null;
+  for (var i = 0; i < contacts.length; i++) {
+    if (contacts[i].contact_id === q.contact_id) { contact = contacts[i]; break; }
+  }
+  if (!contact) throw makeError_('NOT_FOUND', 'Contact not found: ' + q.contact_id);
+
+  var templates = readTable_(ss, 'Templates', 0);
+  var year = Number(String(q.due_date || formatDateMt_(nowDate_())).slice(0, 4)) || nowDate_().getFullYear();
+  var holidayLabel = '';
+  if (q.trigger_type === 'holiday') {
+    var holidays = readTable_(ss, 'Holidays', 0);
+    var tk = String(q.trigger_key || '');
+    for (var h = 0; h < holidays.length; h++) {
+      if (tk.indexOf(String(holidays[h].holiday_key || '')) !== -1) {
+        holidayLabel = String(holidays[h].label || '');
+        break;
+      }
+    }
+  }
+
+  var rebuilt = buildTemplateDraft_(templates, contact, q.trigger_type, q.channel, year, holidayLabel);
+  var nowIso = formatIsoMt_(nowDate_());
+  var qSh = getTab_(ss, 'DraftQueue');
+  qSh.getRange(q._row, 7, 1, 3).setValues([[rebuilt.text, rebuilt.subject, 'template']]);
+  qSh.getRange(q._row, 14).setValue(nowIso);
+  writeAudit_(ss, actor, 'queue.reset_draft', req.request_id || '', 'queue', q.queue_id, { draft_source: q.draft_source }, { draft_source: 'template' }, 'ok');
+  return {
+    queue_id: q.queue_id,
+    draft_text: rebuilt.text,
+    draft_subject: rebuilt.subject,
+    draft_source: 'template'
+  };
+}
+
 function handleQueueEditDraft_(ss, actor, req) {
   var q = findQueueRow_(ss, req.queue_id);
   if (!req.draft_text) throw makeError_('VALIDATION', 'draft_text required');
@@ -350,12 +413,350 @@ function handleQueueUndo_(ss, actor, req) {
   return { queue_id: q.queue_id, status: prevStatus };
 }
 
+function computeUpcomingDates_(contacts, todayYmd, windowDays) {
+  var win = windowDays !== undefined ? Number(windowDays) : 14;
+  var out = [];
+  for (var i = 0; i < contacts.length; i++) {
+    var c = contacts[i];
+    if (toBool_(c.archived) || toBool_(c.muted)) continue;
+    if (c.birthday) {
+      var bHit = upcomingDateInWindow_(c.birthday, todayYmd, win);
+      if (bHit) {
+        out.push({
+          contact_id: c.contact_id,
+          person_id: c.contact_id,
+          display_name: c.name,
+          first_name: c.first_name || String(c.name || '').split(/\s+/)[0],
+          kind: 'birthday',
+          date_mmdd: bHit.date_mmdd,
+          date_ymd: bHit.date_ymd,
+          days_until: bHit.days_until
+        });
+      }
+    }
+    if (c.anniversary) {
+      var aHit = upcomingDateInWindow_(c.anniversary, todayYmd, win);
+      if (aHit) {
+        out.push({
+          contact_id: c.contact_id,
+          person_id: c.contact_id,
+          display_name: c.name,
+          first_name: c.first_name || String(c.name || '').split(/\s+/)[0],
+          kind: 'anniversary',
+          date_mmdd: aHit.date_mmdd,
+          date_ymd: aHit.date_ymd,
+          days_until: aHit.days_until
+        });
+      }
+    }
+  }
+  out.sort(function(a, b) {
+    if (a.days_until !== b.days_until) return a.days_until - b.days_until;
+    return String(a.display_name).localeCompare(String(b.display_name));
+  });
+  return out;
+}
+
 function handleTodayGet_(ss) {
   var items = readTable_(ss, 'Calc_Today', 0);
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var config = readConfigMap_(ss);
+  var todayYmd = formatDateMt_(nowDate_());
+
+  var draftSourceByQid = {};
+  for (var q = 0; q < qRows.length; q++) {
+    draftSourceByQid[String(qRows[q].queue_id)] = String(qRows[q].draft_source || 'template');
+  }
+  var contactById = {};
+  for (var ci = 0; ci < contacts.length; ci++) {
+    contactById[String(contacts[ci].contact_id)] = contacts[ci];
+  }
+
+  var contextMap = getRecentContextByContactMap_(ss);
+  for (var k = 0; k < items.length; k++) {
+    items[k].draft_source = draftSourceByQid[String(items[k].queue_id)] || 'template';
+    items[k].recent_context = contextMap[String(items[k].contact_id)] || [];
+    var c = contactById[String(items[k].contact_id)];
+    if (c) {
+      items[k].tier = c.tier || '';
+      items[k].cadence_days = getCadenceForContact_(c, config);
+      items[k].cadence_days_override = c.cadence_days_override || '';
+      items[k].birthday = c.birthday || '';
+      items[k].anniversary = c.anniversary || '';
+      items[k].context_note = c.context_note || items[k].context_note || '';
+    }
+  }
   var summaryRows = readTable_(ss, 'Calc_Summary', 0);
   var summary = {};
   for (var i = 0; i < summaryRows.length; i++) {
     summary[String(summaryRows[i].key)] = summaryRows[i].value;
   }
-  return { items: items, summary: summary };
+  var upcomingDates = computeUpcomingDates_(contacts, todayYmd, 14);
+  return { items: items, summary: summary, upcoming_dates: upcomingDates };
+}
+
+/**
+ * v3: Queues pending Birthday / Anniversary drafts for active contacts whose
+ * birthday or anniversary is TODAY (America/Denver). Callable by Camron (dates.queue_today)
+ * and by Gandalf's daily AI drafting routine (draft.queue_dates via DRAFT_KEY).
+ * Strictly draft-and-approve only; idempotent; never overwrites manual edits or sent items.
+ */
+function handleDatesQueueToday_(ss, actor, req) {
+  var now = (req && req.override_date) ? parseIsoDate_(req.override_date) : nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var todayYear = Number(todayYmd.slice(0, 4));
+  var nowIso = formatIsoMt_(now);
+
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var templates = readTable_(ss, 'Templates', 0);
+  var qSh = getTab_(ss, 'DraftQueue');
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+
+  var existingKeys = {};
+  for (var i = 0; i < qRows.length; i++) {
+    existingKeys[String(qRows[i].trigger_key)] = qRows[i];
+  }
+
+  var toAppend = [];
+  var queuedIds = [];
+  var queuedBirthdays = 0;
+  var queuedAnniversaries = 0;
+  var skippedExisting = 0;
+
+  for (var ci = 0; ci < contacts.length; ci++) {
+    var c = contacts[ci];
+    if (toBool_(c.archived) || toBool_(c.muted)) continue;
+    var channel = c.preferred_channel || (c.phone_e164 ? 'iMessage' : 'Gmail');
+
+    if (c.birthday && birthdayInYear_(c.birthday, todayYear) === todayYmd) {
+      var bKey = 'bday:' + c.contact_id + ':' + todayYear;
+      if (existingKeys[bKey]) {
+        skippedExisting++;
+      } else {
+        var bDraft = buildTemplateDraft_(templates, c, 'birthday', channel, todayYear, '');
+        var bQid = genQueueId_();
+        toAppend.push(rowToArray_('DraftQueue', {
+          queue_id: bQid, contact_id: c.contact_id, trigger_type: 'birthday', trigger_key: bKey,
+          due_date: todayYmd, channel: channel, draft_text: bDraft.text, draft_subject: bDraft.subject,
+          draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+          created_at: nowIso, updated_at: nowIso, closed_reason: ''
+        }));
+        existingKeys[bKey] = true;
+        queuedIds.push(bQid);
+        queuedBirthdays++;
+      }
+    }
+
+    if (c.anniversary && birthdayInYear_(c.anniversary, todayYear) === todayYmd) {
+      var aKey = 'anniv:' + c.contact_id + ':' + todayYear;
+      if (existingKeys[aKey]) {
+        skippedExisting++;
+      } else {
+        var aDraft = buildTemplateDraft_(templates, c, 'anniversary', channel, todayYear, '');
+        var aQid = genQueueId_();
+        toAppend.push(rowToArray_('DraftQueue', {
+          queue_id: aQid, contact_id: c.contact_id, trigger_type: 'anniversary', trigger_key: aKey,
+          due_date: todayYmd, channel: channel, draft_text: aDraft.text, draft_subject: aDraft.subject,
+          draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+          created_at: nowIso, updated_at: nowIso, closed_reason: ''
+        }));
+        existingKeys[aKey] = true;
+        queuedIds.push(aQid);
+        queuedAnniversaries++;
+      }
+    }
+  }
+
+  if (toAppend.length > 0) {
+    appendRowsSafe_(qSh, toAppend, 1, 0);
+  }
+  var res = {
+    date: todayYmd,
+    queued_birthdays: queuedBirthdays,
+    queued_anniversaries: queuedAnniversaries,
+    skipped_existing: skippedExisting,
+    queued_ids: queuedIds
+  };
+  writeAudit_(ss, actor, 'dates.queue_today', (req && req.request_id) || '', 'queue_batch', todayYmd, null, res, 'ok');
+  return res;
+}
+
+var CAMPAIGN_TEMPLATES = {
+  new_years: {
+    label: "New Year's",
+    text: "Happy New Year {first_name}! Hope this year brings great things for you and yours.",
+    subject: "Happy New Year!"
+  },
+  thanksgiving: {
+    label: "Thanksgiving",
+    text: "Happy Thanksgiving {first_name}! Grateful to have you in my corner — hope you have a great day.",
+    subject: "Happy Thanksgiving!"
+  },
+  christmas: {
+    label: "Christmas",
+    text: "Merry Christmas {first_name}! Wishing you and your family a wonderful holiday.",
+    subject: "Merry Christmas!"
+  },
+  custom: {
+    label: "Custom",
+    text: "Hey {first_name}, hope you're doing great! Just wanted to check in.",
+    subject: "Checking in"
+  }
+};
+
+function normalizeCampaignOccasion_(raw) {
+  var s = String(raw || 'custom').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_|_$/g, '');
+  return s || 'custom';
+}
+
+function renderCampaignMessage_(templateStr, contact) {
+  var first = String(contact.first_name || String(contact.name || '').split(/\s+/)[0] || '').trim();
+  return String(templateStr || '')
+    .replace(/\{first_name\}/g, first)
+    .replace(/\{first\}/g, first)
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function evaluateCampaignMatches_(ss, req) {
+  var occasion = normalizeCampaignOccasion_(req.occasion);
+  var tpl = CAMPAIGN_TEMPLATES[occasion] || { label: String(req.occasion || 'Campaign'), text: CAMPAIGN_TEMPLATES.custom.text, subject: 'Checking in' };
+  var customMsg = req.custom_message !== undefined ? String(req.custom_message).trim() : '';
+  if (occasion === 'custom' && !customMsg) {
+    throw makeError_('VALIDATION', 'custom_message is required for custom campaign');
+  }
+  var messageTpl = customMsg || tpl.text;
+  var subjectTpl = req.custom_subject !== undefined && String(req.custom_subject).trim()
+    ? String(req.custom_subject).trim()
+    : tpl.subject;
+
+  var rawTiers = Array.isArray(req.tiers) ? req.tiers : splitCsv_(req.tiers || '');
+  var tierSet = {};
+  var filterByTier = false;
+  for (var t = 0; t < rawTiers.length; t++) {
+    var normT = normalizeTierInput_(rawTiers[t]);
+    if (normT) { tierSet[normT] = true; filterByTier = true; }
+  }
+
+  var rawTags = Array.isArray(req.tags) ? req.tags : splitCsv_(req.tags || '');
+  var tags = rawTags.map(function(x) { return String(x).trim().toLowerCase(); }).filter(Boolean);
+
+  var now = (req && req.override_date) ? parseIsoDate_(req.override_date) : nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var todayYear = Number(todayYmd.slice(0, 4));
+
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+
+  // Index existing queue items for this occasion/year (both camp: and hol: keys)
+  var existingByCid = {};
+  var manualByCid = {};
+  for (var q = 0; q < qRows.length; q++) {
+    var qr = qRows[q];
+    var tk = String(qr.trigger_key || '');
+    var sameOccasion = (tk === ('camp:' + occasion + ':' + qr.contact_id + ':' + todayYear)) ||
+      (tk === ('hol:' + occasion + ':' + qr.contact_id + ':' + todayYear));
+    if (sameOccasion) {
+      if (qr.draft_source === 'manual' && (qr.status === 'pending' || qr.status === 'opened' || qr.status === 'snoozed')) {
+        manualByCid[qr.contact_id] = true;
+      } else {
+        existingByCid[qr.contact_id] = true;
+      }
+    }
+  }
+
+  var matched = [];
+  var toQueue = [];
+  var skippedExisting = 0;
+  var skippedManual = 0;
+
+  for (var i = 0; i < contacts.length; i++) {
+    var c = contacts[i];
+    if (toBool_(c.archived) || toBool_(c.muted)) continue;
+    if (filterByTier && !tierSet[String(c.tier || '')]) continue;
+    if (tags.length > 0) {
+      var hay = (String(c.context_note || '') + ' ' + String(c.holiday_override || '') + ' ' + String(c.spouse_kids || '')).toLowerCase();
+      var tagHit = false;
+      for (var tg = 0; tg < tags.length; tg++) {
+        if (hay.indexOf(tags[tg]) !== -1) { tagHit = true; break; }
+      }
+      if (!tagHit) continue;
+    }
+    matched.push(c);
+    if (manualByCid[c.contact_id]) {
+      skippedManual++;
+    } else if (existingByCid[c.contact_id]) {
+      skippedExisting++;
+    } else {
+      toQueue.push(c);
+    }
+  }
+
+  return {
+    occasion: occasion,
+    label: tpl.label,
+    todayYmd: todayYmd,
+    todayYear: todayYear,
+    messageTpl: messageTpl,
+    subjectTpl: subjectTpl,
+    matched: matched,
+    toQueue: toQueue,
+    skippedExisting: skippedExisting,
+    skippedManual: skippedManual
+  };
+}
+
+function handleCampaignPreview_(ss, req) {
+  var ev = evaluateCampaignMatches_(ss, req || {});
+  var sampleContact = ev.toQueue[0] || ev.matched[0] || { first_name: 'Friend', name: 'Friend' };
+  return {
+    occasion: ev.occasion,
+    label: ev.label,
+    match_count: ev.matched.length,
+    will_queue_count: ev.toQueue.length,
+    already_queued_count: ev.skippedExisting,
+    manual_protected_count: ev.skippedManual,
+    preview_names: ev.matched.slice(0, 8).map(function(c) { return c.name; }),
+    sample_draft: renderCampaignMessage_(ev.messageTpl, sampleContact)
+  };
+}
+
+function handleCampaignQueue_(ss, actor, req) {
+  var ev = evaluateCampaignMatches_(ss, req || {});
+  var nowIso = formatIsoMt_(nowDate_());
+  var qSh = getTab_(ss, 'DraftQueue');
+  var toAppend = [];
+  var queueIds = [];
+
+  for (var i = 0; i < ev.toQueue.length; i++) {
+    var c = ev.toQueue[i];
+    var channel = c.preferred_channel || (c.phone_e164 ? 'iMessage' : 'Gmail');
+    var qid = genQueueId_();
+    var cKey = 'camp:' + ev.occasion + ':' + c.contact_id + ':' + ev.todayYear;
+    var text = renderCampaignMessage_(ev.messageTpl, c);
+    var subj = channel === 'Gmail' ? renderCampaignMessage_(ev.subjectTpl, c) : '';
+    toAppend.push(rowToArray_('DraftQueue', {
+      queue_id: qid, contact_id: c.contact_id, trigger_type: 'campaign', trigger_key: cKey,
+      due_date: ev.todayYmd, channel: channel, draft_text: text, draft_subject: subj,
+      draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+      created_at: nowIso, updated_at: nowIso, closed_reason: ''
+    }));
+    queueIds.push(qid);
+  }
+
+  if (toAppend.length > 0) {
+    appendRowsSafe_(qSh, toAppend, 1, 0);
+  }
+
+  var res = {
+    occasion: ev.occasion,
+    label: ev.label,
+    queued: queueIds.length,
+    skipped_existing: ev.skippedExisting,
+    skipped_manual: ev.skippedManual,
+    queue_ids: queueIds
+  };
+  writeAudit_(ss, actor, 'campaign.queue', (req && req.request_id) || '', 'campaign', ev.occasion + ':' + ev.todayYear, null, res, 'ok');
+  return res;
 }

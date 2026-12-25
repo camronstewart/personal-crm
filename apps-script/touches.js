@@ -173,6 +173,9 @@ function handleSyncPushTouches_(ss, actor, req) {
   }
 
   var summary = insertTouchesBatch_(ss, normalized, byId, 'mac_sync_outgoing');
+  if (Array.isArray(req.recent_context) && req.recent_context.length > 0) {
+    summary.context = upsertRecentContext_(ss, req.recent_context);
+  }
   var runTs = req.run_started_at ? formatIsoMt_(parseIsoDate_(req.run_started_at) || nowDate_()) : formatIsoMt_(nowDate_());
   setConfigKey_(ss, 'last_mac_sync_at', runTs);
   setConfigKey_(ss, 'last_mac_sync_result', 'ok (' + summary.inserted + ' new, ' + summary.duplicates + ' dup)');

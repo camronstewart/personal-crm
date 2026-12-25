@@ -56,7 +56,9 @@ function handleContactsList_(ss, req) {
       preferred_channel: c.preferred_channel,
       tier: c.tier,
       cadence_days: cadence,
+      cadence_days_override: c.cadence_days_override,
       birthday: c.birthday,
+      anniversary: c.anniversary || '',
       spouse_kids: c.spouse_kids,
       context_note: c.context_note,
       holiday_override: c.holiday_override,
@@ -86,7 +88,8 @@ function handleContactGet_(ss, req) {
   touches.sort(function(a, b) {
     return String(b.touched_at).localeCompare(String(a.touched_at));
   });
-  return { contact: contact, recent_touches: touches.slice(0, 5) };
+  var contextMap = getRecentContextByContactMap_(ss);
+  return { contact: contact, recent_touches: touches.slice(0, 5), recent_context: contextMap[String(req.contact_id)] || [] };
 }
 
 function nextContactId_(contacts) {
@@ -117,7 +120,8 @@ function handleContactSave_(ss, actor, req) {
   if (!name) throw makeError_('VALIDATION', 'name is required');
   var firstName = String(req.first_name !== undefined ? req.first_name : (existing ? existing.first_name : '')).trim() || name.split(/\s+/)[0];
 
-  var phoneRaw = req.phone_raw !== undefined ? String(req.phone_raw).trim() : (existing ? existing.phone_raw : '');
+  var phoneInput = req.phone_raw !== undefined ? req.phone_raw : req.phone;
+  var phoneRaw = phoneInput !== undefined ? String(phoneInput).trim() : (existing ? existing.phone_raw : '');
   var phoneE164 = req.phone_e164 !== undefined ? normalizePhoneE164_(req.phone_e164) : (phoneRaw ? normalizePhoneE164_(phoneRaw) : (existing ? existing.phone_e164 : ''));
   var altPhones = req.alt_phones_e164 !== undefined
     ? splitCsv_(req.alt_phones_e164).map(normalizePhoneE164_).filter(Boolean).join(',')
@@ -127,7 +131,7 @@ function handleContactSave_(ss, actor, req) {
     ? splitCsv_(req.alt_emails).map(normalizeEmail_).filter(Boolean).join(',')
     : (existing ? existing.alt_emails : '');
 
-  var tier = req.tier !== undefined ? String(req.tier) : (existing ? existing.tier : 'Close Friends & Family');
+  var tier = req.tier !== undefined ? normalizeTierInput_(req.tier) : (existing ? existing.tier : 'Close Friends & Family');
   if (VALID_TIERS.indexOf(tier) === -1) throw makeError_('VALIDATION', 'Invalid tier: ' + tier);
 
   var pref = req.preferred_channel !== undefined
@@ -146,10 +150,10 @@ function handleContactSave_(ss, actor, req) {
     alt_emails: altEmails,
     preferred_channel: pref,
     tier: tier,
-    cadence_days_override: req.cadence_days_override !== undefined ? req.cadence_days_override : (existing ? existing.cadence_days_override : ''),
-    birthday: req.birthday !== undefined ? String(req.birthday).trim() : (existing ? existing.birthday : ''),
+    cadence_days_override: req.cadence_days_override !== undefined ? req.cadence_days_override : (req.cadence_days !== undefined ? req.cadence_days : (existing ? existing.cadence_days_override : '')),
+    birthday: req.birthday !== undefined ? normalizeMonthDay_(req.birthday) : (existing ? existing.birthday : ''),
     spouse_kids: req.spouse_kids !== undefined ? String(req.spouse_kids).trim() : (existing ? existing.spouse_kids : ''),
-    context_note: req.context_note !== undefined ? String(req.context_note).trim() : (existing ? existing.context_note : ''),
+    context_note: req.context_note !== undefined ? String(req.context_note).trim() : (req.notes !== undefined ? String(req.notes).trim() : (existing ? existing.context_note : '')),
     holiday_override: req.holiday_override !== undefined ? String(req.holiday_override).trim() : (existing ? existing.holiday_override : ''),
     muted: req.muted !== undefined ? toBool_(req.muted) : (existing ? toBool_(existing.muted) : false),
     snoozed_until: req.snoozed_until !== undefined ? String(req.snoozed_until).trim() : (existing ? existing.snoozed_until : ''),
@@ -159,7 +163,8 @@ function handleContactSave_(ss, actor, req) {
     apple_contact_id: existing ? existing.apple_contact_id : (req.apple_contact_id || ''),
     archived: existing ? toBool_(existing.archived) : false,
     created_at: existing ? existing.created_at : nowIso,
-    updated_at: nowIso
+    updated_at: nowIso,
+    anniversary: req.anniversary !== undefined ? normalizeMonthDay_(req.anniversary) : (existing ? (existing.anniversary || '') : '')
   };
 
   if (existing) {
@@ -235,4 +240,146 @@ function advanceContactLastTouched_(ss, contactRow, touchedAtIso, channel, sourc
   contactRow.last_touched_channel = channel;
   contactRow.last_touched_source = source;
   return true;
+}
+
+
+function handleContactAdd_(ss, actor, req) {
+  var addReq = Object.assign({}, req);
+  delete addReq.contact_id;
+  return handleContactSave_(ss, actor, addReq);
+}
+
+function handleContactUpdate_(ss, actor, req) {
+  if (!req.contact_id) throw makeError_('VALIDATION', 'contact_id required');
+  return handleContactSave_(ss, actor, req);
+}
+
+/**
+ * v3: Appends a concise dated 1-line Quick Note into Contacts.context_note
+ * (preserving existing notes) so draft.pull immediately surfaces it for AI drafts.
+ */
+function handleContactNote_(ss, actor, req) {
+  if (!req.contact_id) throw makeError_('VALIDATION', 'contact_id required');
+  var rawNote = String(req.note !== undefined ? req.note : (req.text || '')).trim();
+  if (!rawNote) throw makeError_('VALIDATION', 'note is required');
+  var cleanNote = rawNote.replace(/[\r\n]+/g, ' ').slice(0, 400);
+
+  var sh = getTab_(ss, 'Contacts');
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var c = null;
+  for (var i = 0; i < contacts.length; i++) {
+    if (contacts[i].contact_id === req.contact_id) { c = contacts[i]; break; }
+  }
+  if (!c) throw makeError_('NOT_FOUND', 'Contact not found: ' + req.contact_id);
+
+  var now = nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var nowIso = formatIsoMt_(now);
+  var stamped = '[' + todayYmd + '] ' + cleanNote;
+  var prev = String(c.context_note || '').trim();
+  var combined = prev ? (stamped + '\n' + prev) : stamped;
+  if (combined.length > 2000) combined = combined.slice(0, 2000);
+
+  sh.getRange(c._row, 14).setValue(combined);
+  sh.getRange(c._row, 24).setValue(nowIso);
+  writeAudit_(ss, actor, 'contact.note', req.request_id || '', 'contact', c.contact_id, { context_note: prev }, { context_note: combined }, 'ok');
+  return { contact_id: c.contact_id, context_note: combined, added_note: stamped };
+}
+
+/**
+ * v3: 1-tap Snooze on a contact (+1w / +1m), pushing snoozed_until and deferring
+ * any open pending/opened DraftQueue items without marking sent or touching manual drafts.
+ */
+function handleContactSnooze_(ss, actor, req) {
+  if (!req.contact_id) throw makeError_('VALIDATION', 'contact_id required');
+  var period = String(req.period || '1w').toLowerCase();
+  var now = nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var nowIso = formatIsoMt_(now);
+  var until = (period === '1m' || period === '+30d' || period === '30d')
+    ? addMonthsYmd_(todayYmd, 1)
+    : addDaysYmd_(todayYmd, 7);
+
+  var sh = getTab_(ss, 'Contacts');
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var c = null;
+  for (var i = 0; i < contacts.length; i++) {
+    if (contacts[i].contact_id === req.contact_id) { c = contacts[i]; break; }
+  }
+  if (!c) throw makeError_('NOT_FOUND', 'Contact not found: ' + req.contact_id);
+
+  sh.getRange(c._row, 17).setValue(until);
+  sh.getRange(c._row, 24).setValue(nowIso);
+
+  var qSh = getTab_(ss, 'DraftQueue');
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  var snoozedIds = [];
+  for (var j = 0; j < qRows.length; j++) {
+    var q = qRows[j];
+    if (q.contact_id === c.contact_id && (q.status === 'pending' || q.status === 'opened')) {
+      qSh.getRange(q._row, 11, 1, 2).setValues([['snoozed', until]]);
+      qSh.getRange(q._row, 14).setValue(nowIso);
+      snoozedIds.push(q.queue_id);
+    }
+  }
+
+  var res = { contact_id: c.contact_id, snoozed_until: until, snoozed_queue_ids: snoozedIds };
+  writeAudit_(ss, actor, 'contact.snooze', req.request_id || '', 'contact', c.contact_id, { snoozed_until: c.snoozed_until }, res, 'ok');
+  return res;
+}
+
+/**
+ * v3: Mac sync endpoint to fill blank birthday/anniversary values on active contacts
+ * without ever overwriting existing user-edited values in the Sheet.
+ */
+function handleSyncPushDates_(ss, actor, req) {
+  var items = Array.isArray(req.dates) ? req.dates : [];
+  var sh = getTab_(ss, 'Contacts');
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var byId = {};
+  for (var i = 0; i < contacts.length; i++) byId[contacts[i].contact_id] = contacts[i];
+
+  var nowIso = formatIsoMt_(nowDate_());
+  var updatedBday = 0;
+  var updatedAnniv = 0;
+  var skipped = 0;
+  var annivCol = CRM_TABS.Contacts.indexOf('anniversary') + 1;
+
+  for (var j = 0; j < items.length; j++) {
+    var it = items[j];
+    var c = byId[String(it.contact_id || '')];
+    if (!c || toBool_(c.archived)) { skipped++; continue; }
+    var touched = false;
+    if (it.birthday && !String(c.birthday || '').trim()) {
+      try {
+        var normB = normalizeMonthDay_(it.birthday);
+        if (normB) {
+          sh.getRange(c._row, 12).setValue(normB);
+          c.birthday = normB;
+          updatedBday++;
+          touched = true;
+        }
+      } catch (e) {}
+    }
+    if (it.anniversary && !String(c.anniversary || '').trim() && annivCol > 0) {
+      try {
+        var normA = normalizeMonthDay_(it.anniversary);
+        if (normA) {
+          sh.getRange(c._row, annivCol).setValue(normA);
+          c.anniversary = normA;
+          updatedAnniv++;
+          touched = true;
+        }
+      } catch (e) {}
+    }
+    if (touched) {
+      sh.getRange(c._row, 24).setValue(nowIso);
+    } else {
+      skipped++;
+    }
+  }
+
+  var res = { updated_birthdays: updatedBday, updated_anniversaries: updatedAnniv, skipped: skipped };
+  writeAudit_(ss, actor, 'sync.push_dates', req.request_id || '', 'sync', 'mac_dates', null, res, 'ok');
+  return res;
 }

@@ -78,11 +78,12 @@ function authenticateRequest_(req) {
     }
     throw makeError_('AUTH', 'Invalid or expired session');
   }
-  if (req.key) {
-    if (verifyScopedKey_('SYNC_KEY_HASH', req.key)) {
+  var scopedKey = req.key || req.draft_key || '';
+  if (scopedKey) {
+    if (req.key && verifyScopedKey_('SYNC_KEY_HASH', req.key)) {
       return { role: 'sync', actor: 'mac_sync' };
     }
-    if (verifyScopedKey_('DRAFT_KEY_HASH', req.key)) {
+    if (verifyScopedKey_('DRAFT_KEY_HASH', scopedKey)) {
       return { role: 'draftbot', actor: 'draft_bot' };
     }
     throw makeError_('AUTH', 'Invalid key');

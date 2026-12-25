@@ -4,13 +4,13 @@
 
 var ROLE_ACTIONS = {
   public: ['auth.pair', 'auth.code'],
-  sync: ['sync.lookup', 'sync.push_touches', 'sync.report', 'shortlist.push'],
-  draftbot: ['draft.pull', 'draft.propose'],
+  sync: ['sync.lookup', 'sync.push_touches', 'sync.push_context', 'sync.push_dates', 'sync.report', 'shortlist.push'],
+  draftbot: ['draft.pull', 'draft.propose', 'draft.queue_dates'],
   camron: [
     'auth.devices', 'auth.revoke', 'today.get',
     'queue.opened', 'queue.mark_sent', 'queue.snooze', 'queue.dismiss',
-    'queue.edit_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
-    'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.mute', 'contact.archive',
+    'queue.edit_draft', 'queue.reset_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
+    'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.add', 'contact.update', 'contact.note', 'contact.snooze', 'contact.mute', 'contact.archive', 'dates.queue_today', 'campaign.preview', 'campaign.queue',
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
     'config.get', 'config.set', 'sync.run_google'
   ]
@@ -18,7 +18,7 @@ var ROLE_ACTIONS = {
 
 var READ_ONLY_ACTIONS = {
   'auth.devices': true, 'today.get': true, 'contacts.list': true, 'contact.get': true,
-  'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true
+  'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true
 };
 
 function jsonResponse_(obj) {
@@ -26,7 +26,7 @@ function jsonResponse_(obj) {
 }
 
 function doGet() {
-  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 1, tz: CRM_TZ } });
+  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 3, tz: CRM_TZ } });
 }
 
 function doPost(e) {
@@ -97,6 +97,7 @@ function executeAction_(ss, auth, action, req) {
     case 'queue.snooze': return handleQueueSnooze_(ss, auth.actor, req);
     case 'queue.dismiss': return handleQueueDismiss_(ss, auth.actor, req);
     case 'queue.edit_draft': return handleQueueEditDraft_(ss, auth.actor, req);
+    case 'queue.reset_draft': return handleQueueResetDraft_(ss, auth.actor, req);
     case 'queue.gmail_draft': return handleQueueGmailDraft_(ss, auth.actor, req);
     case 'queue.undo': return handleQueueUndo_(ss, auth.actor, req);
     case 'queue.build': return runQueueBuild_(ss, auth.actor, req.request_id || '', req.override_date || null);
@@ -104,6 +105,13 @@ function executeAction_(ss, auth, action, req) {
     case 'contacts.list': return handleContactsList_(ss, req);
     case 'contact.get': return handleContactGet_(ss, req);
     case 'contact.save': return handleContactSave_(ss, auth.actor, req);
+    case 'contact.add': return handleContactAdd_(ss, auth.actor, req);
+    case 'contact.update': return handleContactUpdate_(ss, auth.actor, req);
+    case 'contact.note': return handleContactNote_(ss, auth.actor, req);
+    case 'contact.snooze': return handleContactSnooze_(ss, auth.actor, req);
+    case 'dates.queue_today': return handleDatesQueueToday_(ss, auth.actor, req);
+    case 'campaign.preview': return handleCampaignPreview_(ss, req);
+    case 'campaign.queue': return handleCampaignQueue_(ss, auth.actor, req);
     case 'contact.mute': return handleContactMute_(ss, auth.actor, req);
     case 'contact.archive': return handleContactArchive_(ss, auth.actor, req);
     case 'shortlist.get': return handleShortlistGet_(ss);
@@ -118,10 +126,13 @@ function executeAction_(ss, auth, action, req) {
       };
     case 'sync.lookup': return handleSyncLookup_(ss);
     case 'sync.push_touches': return handleSyncPushTouches_(ss, auth.actor, req);
+    case 'sync.push_context': return handleSyncPushContext_(ss, auth.actor, req);
+    case 'sync.push_dates': return handleSyncPushDates_(ss, auth.actor, req);
     case 'sync.report': return handleSyncReport_(ss, auth.actor, req);
     case 'shortlist.push': return handleShortlistPush_(ss, auth.actor, req);
     case 'draft.pull': return handleDraftPull_(ss);
     case 'draft.propose': return handleDraftPropose_(ss, auth.actor, req);
+    case 'draft.queue_dates': return handleDatesQueueToday_(ss, auth.actor, req);
     default: throw makeError_('VALIDATION', 'Unknown action: ' + action);
   }
 }

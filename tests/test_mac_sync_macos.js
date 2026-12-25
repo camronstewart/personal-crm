@@ -75,7 +75,7 @@ function makeChatDb(p) {
     CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style INTEGER);
     CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
     CREATE TABLE message (ROWID INTEGER PRIMARY KEY, date INTEGER, is_from_me INTEGER, service TEXT,
-      handle_id INTEGER, item_type INTEGER, associated_message_type INTEGER, text TEXT, attributedBody BLOB, subject TEXT);
+      handle_id INTEGER, item_type INTEGER, associated_message_type INTEGER, text TEXT, attributedBody BLOB, subject TEXT, guid TEXT);
     CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
     CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT);
   `);
@@ -89,7 +89,7 @@ function makeChatDb(p) {
   const n18 = Math.round((utc(2026, 12, 18, 19) - APPLE) * 1e9);
   const n19 = Math.round((utc(2026, 12, 19, 19) - APPLE) * 1e9);
   const s17 = Math.round(utc(2026, 12, 17, 19) - APPLE);
-  ins("INSERT INTO message VALUES (?,?,?,?,?,?,?,?,NULL,NULL)", [
+  ins("INSERT INTO message VALUES (?,?,?,?,?,?,?,?,NULL,NULL,NULL)", [
     [1, n18, 1, "iMessage", 1, 0, 0, "PRIVATE BODY MUST NEVER BE READ"],
     [2, n19, 0, "iMessage", 1, 0, 0, "GROUP CHAT MUST BE IGNORED"],
     [3, n19, 0, "iMessage", 2, 0, 2001, "TAPBACK COUNTS"],
@@ -307,7 +307,9 @@ suite("Q-03: SQL privacy — zero body/subject/attachment/call-name/location/not
   for (const f of files) {
     const txt = fs.readFileSync(path.join(MAC, f), "utf8");
     const code = txt.split("\n").filter((l) => !/^\s*#/.test(l) && !/^\s*(\/\/|\*)/.test(l)).join("\n").toLowerCase();
-    for (const col of ["attributedbody", "payload_data", "zabcdnote", "message.text", "m.text", "attachment"]) {
+    // v2 bounded 1:1 snippet extraction allows m.text / m.attributedBody strictly inside SQL_MESSAGES_CONTEXT_1TO1;
+    // still forbid payload_data, zabcdnote, attachment everywhere.
+    for (const col of ["payload_data", "zabcdnote", "attachment"]) {
       check(!code.includes(col), f + " references " + col);
     }
     check(!/\b(sendemail|mailapp|gmailapp\.send|\.send\(|sendmessage)\b/i.test(code), f + " contains a send call");
@@ -321,7 +323,7 @@ suite("Q-06: safe copy — read-only temp copy + -wal/-shm, 0700 dir, query_only
     w = new DatabaseSync(sb.chat);
     w.exec("PRAGMA journal_mode=WAL;");
     const n = Math.round((utc(2026, 12, 19, 21) - APPLE) * 1e9);
-    w.prepare("INSERT INTO message VALUES (9,?,0,'iMessage',2,0,0,'WAL ROW BODY',NULL,NULL)").run(n);
+    w.prepare("INSERT INTO message VALUES (9,?,0,'iMessage',2,0,0,'WAL ROW BODY',NULL,NULL,NULL)").run(n);
     w.prepare("INSERT INTO chat_message_join VALUES (3,9)").run();
     check(fs.existsSync(sb.chat + "-wal"), "fixture has -wal sidecar");
     const srcs = [sb.chat, sb.chat + "-wal", sb.chat + "-shm", sb.call, sb.ab].filter((p) => fs.existsSync(p));
@@ -467,8 +469,15 @@ suite("Q-11/Q-12: normalization & shared-number matching; curated-only end-to-en
       eq(t.length, 8, "8 reduced touches");
       check(t.every((x) => ["P-001", "P-002", "P-003", "P-004"].includes(x.contact_id)), "Q-12 only curated contacts pushed");
       check(t.every((x) => Object.keys(x).sort().join() === "channel,contact_id,dedupe_key,direction,touched_at"), "payload rows have only id/time/channel/direction/dedupe");
-      const blob = JSON.stringify(calls.map((c) => c.body));
-      for (const s of ["PRIVATE", "IGNORED", "TAPBACK", "5559999"]) check(!blob.includes(s), "no body/non-curated data in payloads: " + s);
+      const touchBlob = JSON.stringify(push.body);
+      for (const s of ["PRIVATE", "IGNORED", "TAPBACK", "5559999"]) check(!touchBlob.includes(s), "no body/non-curated data in push_touches: " + s);
+      const pushCtx = calls.find((c) => c.body.action === "sync.push_context");
+      check(!!pushCtx, "push_context sent");
+      if (pushCtx) {
+        const ctxBlob = JSON.stringify(pushCtx.body);
+        for (const s of ["IGNORED", "TAPBACK", "5559999"]) check(!ctxBlob.includes(s), "no group/tapback/non-curated data in push_context: " + s);
+        check(pushCtx.body.items.every((x) => ["P-001", "P-002", "P-003", "P-004"].includes(x.contact_id)), "push_context only curated contacts");
+      }
       check(t.some((x) => x.contact_id === "P-001") && t.some((x) => x.contact_id === "P-002"), "shared number logs both");
       const chans = new Set(t.map((x) => x.channel));
       check(chans.has("imessage") && chans.has("phone") && chans.has("facetime_video") && chans.has("facetime_audio"), "all channels present");
@@ -573,7 +582,130 @@ suite("CB-3: reduceTouchesPerDay keeps direction=out + latest timestamp when an 
   check(r.every((x) => Object.keys(x).sort().join() === "channel,contact_id,dedupe_key,direction,touched_at"), "no internal fields leak into output");
 });
 
+
+suite("V2-MAC: bounded 1:1 iMessage snippet extraction, attributedBody fallback, <=240 chars, <=5/contact, excludes group/tapback/non-curated", () => {
+  // Build synthetic NSArchiver typedstream hex for short (<128) and multi-byte (0x81) strings
+  function makeTypedstreamHex(str) {
+    const utf8 = Buffer.from(str, "utf8");
+    const prefix = Buffer.from([0x04, 0x0b, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x74, 0x79, 0x70, 0x65, 0x64]);
+    const ns = Buffer.from("NSString", "ascii");
+    const mid = Buffer.from([0x01, 0x94, 0x84, 0x01, 0x2b]); // '+'
+    let lenBuf;
+    if (utf8.length < 0x80) {
+      lenBuf = Buffer.from([utf8.length]);
+    } else {
+      lenBuf = Buffer.from([0x81, utf8.length & 0xff, (utf8.length >> 8) & 0xff]);
+    }
+    const tail = Buffer.from([0x86, 0x84, 0x02]);
+    return Buffer.concat([prefix, ns, mid, lenBuf, utf8, tail]).toString("hex").toUpperCase();
+  }
+
+  eq(CORE.decodeAttributedBodyHexFallback(makeTypedstreamHex("Hello from Ventura!")), "Hello from Ventura!", "short attributedBody decoded");
+  const longStr = "L".repeat(160) + " end";
+  eq(CORE.decodeAttributedBodyHexFallback(makeTypedstreamHex(longStr)), longStr, "multi-byte 0x81 attributedBody decoded");
+
+  const longSnippet = CORE.cleanContextSnippet("  Hello\n\tworld \uFFFC " + "X".repeat(300), 240);
+  check(longSnippet.length <= 240, "snippet <= 240 chars");
+  check(!/[\r\n\uFFFC]/.test(longSnippet), "snippet single-line without control/FFFC chars");
+
+  // SQLite chat.db fixture test using exact SQL_MESSAGES_CONTEXT_1TO1 from crm_mac_sync.sh
+  const sb = sandbox();
+  try {
+    const v2Chat = path.join(sb.root, "v2_chat.db");
+    const db = new DatabaseSync(v2Chat);
+    db.exec(`
+      CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+      CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style INTEGER);
+      CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+      CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+      CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, handle_id INTEGER, is_from_me INTEGER, date INTEGER, service TEXT, item_type INTEGER, associated_message_type INTEGER, text TEXT, attributedBody BLOB);
+      INSERT INTO handle VALUES (1, '+18015550111'), (2, '+18015550999');
+      INSERT INTO chat VALUES (10, 45), (20, 43);
+      INSERT INTO chat_handle_join VALUES (10, 1), (20, 1), (20, 2);
+    `);
+    const baseNs = (Date.UTC(2026, 11, 20, 12, 0, 0) / 1000 - CORE.APPLE_EPOCH_UNIX) * 1e9;
+    // Insert 7 1:1 messages for curated contact 1 (6 plain + 1 attributedBody with NULL text)
+    for (let i = 1; i <= 6; i++) {
+      db.prepare("INSERT INTO message VALUES (?, ?, 1, ?, ?, 'iMessage', 0, 0, ?, NULL)")
+        .run(i, "guid-" + i, i % 2, baseNs + i * 60e9, "Msg " + i + (i === 6 ? " " + "Z".repeat(260) : ""));
+      db.prepare("INSERT INTO chat_message_join VALUES (10, ?)").run(i);
+    }
+    const attrBuf = Buffer.from(makeTypedstreamHex("Newest via attributedBody!"), "hex");
+    db.prepare("INSERT INTO message VALUES (7, 'guid-7', 1, 0, ?, 'iMessage', 0, 0, NULL, ?)")
+      .run(baseNs + 7 * 60e9, attrBuf);
+    db.prepare("INSERT INTO chat_message_join VALUES (10, 7)").run();
+    // Insert tapback (should be excluded)
+    db.prepare("INSERT INTO message VALUES (8, 'guid-8', 1, 0, ?, 'iMessage', 0, 2000, 'Loved a message', NULL)")
+      .run(baseNs + 8 * 60e9);
+    db.prepare("INSERT INTO chat_message_join VALUES (10, 8)").run();
+    // Insert group chat message (should be excluded)
+    db.prepare("INSERT INTO message VALUES (9, 'guid-9', 1, 0, ?, 'iMessage', 0, 0, 'Group secret', NULL)")
+      .run(baseNs + 9 * 60e9);
+    db.prepare("INSERT INTO chat_message_join VALUES (20, 9)").run();
+    db.close();
+
+    const ctxSql = extractShellSql("SQL_MESSAGES_CONTEXT_1TO1");
+    eq(normSql(CORE.SQL.MESSAGES_CONTEXT_1TO1), normSql(ctxSql), "crm_core MESSAGES_CONTEXT_1TO1 == shell");
+    const rawJson = execFileSync("/usr/bin/sqlite3", ["-readonly", "-json", v2Chat, ctxSql], { encoding: "utf8" });
+    const rows = CORE.parseSqliteJson(rawJson);
+    const matcher = CORE.buildContactMatcher([{ contact_id: "P-101", phone_e164: "+18015550111", alt_phones_e164: "", email: "", alt_emails: "" }]);
+    const extracted = CORE.extractRecentContextMessages(rows, matcher);
+
+    eq(extracted.length, 5, "capped at 5 newest per contact");
+    eq(extracted[0].snippet, "Newest via attributedBody!", "newest decoded from attributedBody");
+    eq(extracted[0].direction, "in", "direction in");
+    eq(extracted[0].source_key, "imsg:guid-7", "source_key uses guid");
+    check(extracted[1].snippet.length <= 240 && extracted[1].snippet.endsWith("\u2026"), "long message truncated to <=240");
+    check(extracted.every((x) => x.snippet !== "Group secret" && x.snippet !== "Loved a message"), "group chat & tapback excluded");
+    eq(extracted[4].source_key, "imsg:guid-3", "oldest 2 messages pruned");
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
 console.log("");
+
+// ---------------------------------------------------------------------------
+// V3-MAC: iCloud AddressBook birthday + anniversary extraction (curated-only)
+// ---------------------------------------------------------------------------
+{
+  const appleSec = (iso) => Math.floor(new Date(iso).getTime() / 1000) - CORE.APPLE_EPOCH_UNIX;
+  const matcher = CORE.buildContactMatcher([
+    { contact_id: "P-001", phone_e164: "+18015551001", alt_phones_e164: "", email: "one@example.com", alt_emails: "" },
+    { contact_id: "P-002", phone_e164: "+18015551002", alt_phones_e164: "", email: "two@example.com", alt_emails: "" }
+  ]);
+  const abDbs = [{
+    dbName: "ab_0",
+    records: [
+      { Z_PK: 1, ZFIRSTNAME: "One", ZLASTNAME: "User", ZBIRTHDAY: appleSec("1604-05-14T12:00:00Z") },
+      { Z_PK: 2, ZFIRSTNAME: "Two", ZLASTNAME: "User", ZBIRTHDAY: appleSec("1988-11-23T12:00:00Z") },
+      { Z_PK: 3, ZFIRSTNAME: "NonCurated", ZLASTNAME: "Person", ZBIRTHDAY: appleSec("1995-01-01T12:00:00Z") }
+    ],
+    phones: [
+      { ZOWNER: 1, ZFULLNUMBER: "(801) 555-1001" },
+      { ZOWNER: 3, ZFULLNUMBER: "(801) 555-9999" }
+    ],
+    emails: [
+      { ZOWNER: 2, ZADDRESSNORMALIZED: "two@example.com" }
+    ],
+    dates: [
+      { ZOWNER: 1, ZLABEL: "_$!<Anniversary>!$_", ZDATE: appleSec("2016-06-18T12:00:00Z") },
+      { ZOWNER: 2, ZLABEL: "Wedding Anniversary", ZDATE: appleSec("1604-09-02T12:00:00Z") },
+      { ZOWNER: 2, ZLABEL: "Other", ZDATE: appleSec("2020-03-03T12:00:00Z") },
+      { ZOWNER: 3, ZLABEL: "_$!<Anniversary>!$_", ZDATE: appleSec("2010-04-04T12:00:00Z") }
+    ]
+  }];
+  const dates = CORE.extractContactDates(abDbs, matcher);
+  eq(dates.length, 2, "V3-MAC: only 2 curated contacts extracted");
+  eq(dates[0].contact_id, "P-001", "V3-MAC: P-001 matched by phone");
+  eq(dates[0].birthday, "05-14", "V3-MAC: 1604 sentinel birthday -> MM-DD");
+  eq(dates[0].anniversary, "2016-06-18", "V3-MAC: Apple labeled anniversary -> YYYY-MM-DD");
+  eq(dates[1].contact_id, "P-002", "V3-MAC: P-002 matched by email");
+  eq(dates[1].birthday, "1988-11-23", "V3-MAC: real-year birthday -> YYYY-MM-DD");
+  eq(dates[1].anniversary, "09-02", "V3-MAC: 1604 sentinel Wedding Anniversary -> MM-DD");
+  console.log("  PASS: V3-MAC: AddressBook birthday & anniversary extraction (1604 sentinel, Apple labels, curated-only)");
+}
+
 console.log("Assertions passed: " + passed + "  failed: " + failed);
 if (failed) { console.log("Failures:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("ALL MAC SYNC TESTS PASSED");

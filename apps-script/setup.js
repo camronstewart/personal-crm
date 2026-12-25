@@ -30,7 +30,11 @@ function setup() {
   var ss = getCrmSpreadsheet_();
   ss.setSpreadsheetTimeZone(CRM_TZ);
 
-  // Verify all 12 tabs exist and headers match
+  // Ensure RecentContext tab (v2) and Contacts.anniversary col Y (v3) before verifying all tabs
+  ensureRecentContextTab_(ss);
+  ensureContactsAnniversaryCol_(ss);
+
+  // Verify all 13 tabs exist and headers match
   var tabNames = Object.keys(CRM_TABS);
   for (var i = 0; i < tabNames.length; i++) {
     var name = tabNames[i];
@@ -91,10 +95,24 @@ function verifySetup() {
       ALLOWLIST: Boolean(props.getProperty('ALLOWLIST')),
       SESSION_PEPPER: Boolean(props.getProperty('SESSION_PEPPER')),
       SYNC_KEY_HASH: Boolean(props.getProperty('SYNC_KEY_HASH')),
-      OAUTH_CLIENT_ID: Boolean(props.getProperty('OAUTH_CLIENT_ID'))
+      OAUTH_CLIENT_ID: Boolean(props.getProperty('OAUTH_CLIENT_ID')),
+      DRAFT_KEY_HASH: Boolean(props.getProperty('DRAFT_KEY_HASH'))
     },
     triggers: triggers
   };
   Logger.log(JSON.stringify(report, null, 2));
   return report;
+}
+
+function ensureContactsAnniversaryCol_(ss) {
+  var sh = getTab_(ss, 'Contacts');
+  var colIdx = CRM_TABS.Contacts.indexOf('anniversary') + 1;
+  if (colIdx <= 0) return;
+  if (sh.getMaxColumns() < colIdx) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), colIdx - sh.getMaxColumns());
+  }
+  var cur = String(sh.getRange(1, colIdx).getValue() || '').trim();
+  if (!cur) {
+    sh.getRange(1, colIdx).setValue('anniversary');
+  }
 }

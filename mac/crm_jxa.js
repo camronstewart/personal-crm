@@ -102,6 +102,39 @@ function writeCurlConfig(curlCfgPath, webAppUrl, payloadPath) {
   writeTextFile(curlCfgPath, lines.join("\n") + "\n");
 }
 
+
+function decodeAttributedBodyHex(hexStr, CRM) {
+  if (!hexStr) return "";
+  if (!_isNode) {
+    try {
+      var clean = String(hexStr).trim();
+      if (clean.length > 0 && clean.length % 2 === 0) {
+        var bytes = [];
+        for (var i = 0; i < clean.length; i += 2) {
+          bytes.push(parseInt(clean.slice(i, i + 2), 16));
+        }
+        var data = $.NSMutableData.dataWithCapacity(bytes.length);
+        var buf = $.malloc(bytes.length);
+        try {
+          for (var j = 0; j < bytes.length; j++) buf[j] = bytes[j];
+          data.appendBytesLength(buf, bytes.length);
+        } finally {
+          $.free(buf);
+        }
+        var obj = $.NSUnarchiver.unarchiveObjectWithData(data);
+        if (obj && !obj.isNil()) {
+          var s = obj.string ? obj.string : obj;
+          if (s && !s.isNil()) {
+            var unwrapped = ObjC.unwrap(s);
+            if (typeof unwrapped === "string" && unwrapped.trim()) return unwrapped;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return CRM.decodeAttributedBodyHexFallback(hexStr);
+}
+
 function run(argv) {
   if (!argv || argv.length < 2) {
     throw new Error("Usage: crm_jxa.js <scriptDir> <command> [args...]");
@@ -250,6 +283,43 @@ function run(argv) {
     );
   }
 
+
+  if (cmd === "process-context") {
+    // args: configPath homeDir lookupRespPath msgsCtxJsonPath dryRunFlag outPayloadPath outCurlCfgPath
+    var cfgC = loadConfig(String(argv[2]), String(argv[3]));
+    var lookupC = JSON.parse(readTextFile(String(argv[4])));
+    var ctxRows = CRM.parseSqliteJson(readTextFile(String(argv[5])));
+    var dryRunC = String(argv[6]) === "1";
+    var outPayloadC = String(argv[7]);
+    var outCurlCfgC = String(argv[8]);
+
+    var contactsC = (lookupC && lookupC.data && lookupC.data.contacts) || [];
+    var matcherC = CRM.buildContactMatcher(contactsC);
+    var items = CRM.extractRecentContextMessages(ctxRows, matcherC, {
+      maxPerContact: 5,
+      maxSnippetLen: 240,
+      decodeAttrHex: function(h) { return decodeAttributedBodyHex(h, CRM); }
+    });
+
+    var uniqueContacts = {};
+    for (var ui = 0; ui < items.length; ui++) uniqueContacts[items[ui].contact_id] = true;
+
+    if (!dryRunC) {
+      writeTextFile(
+        outPayloadC,
+        JSON.stringify({ action: "sync.push_context", key: cfgC.sync_key, items: items })
+      );
+      writeCurlConfig(outCurlCfgC, cfgC.web_app_url, outPayloadC);
+    }
+
+    return (
+      "mode=context dry_run=" + (dryRunC ? "True" : "False") +
+      " rows=" + ctxRows.length +
+      " snippets=" + items.length +
+      " contacts=" + Object.keys(uniqueContacts).length
+    );
+  }
+
   if (cmd === "build-error-report") {
     // args: configPath homeDir codeStr outPayloadPath outCurlCfgPath
     var cfgE = loadConfig(String(argv[2]), String(argv[3]));
@@ -262,6 +332,43 @@ function run(argv) {
     );
     writeCurlConfig(outCurlCfgE, cfgE.web_app_url, outPayloadE);
     return "OK";
+  }
+
+
+  if (cmd === "process-dates") {
+    // args: configPath homeDir lookupRespPath abManifestPath dryRun outPayloadPath outCurlCfgPath
+    var cfgD = loadConfig(String(argv[2]), String(argv[3]));
+    var lookupD = JSON.parse(readTextFile(String(argv[4])));
+    var contactsD = (lookupD.data && lookupD.data.contacts) || [];
+    var mLines = readTextFile(String(argv[5])).split("\n").filter(Boolean);
+    var abDbsD = [];
+    for (var di = 0; di < mLines.length; di++) {
+      var dp = mLines[di].split("\t");
+      abDbsD.push({
+        dbName: dp[0] || ("ab_" + di),
+        records: CRM.parseSqliteJson(readTextFile(dp[1])),
+        phones: CRM.parseSqliteJson(readTextFile(dp[2])),
+        emails: CRM.parseSqliteJson(readTextFile(dp[3])),
+        dates: dp[4] ? CRM.parseSqliteJson(readTextFile(dp[4])) : []
+      });
+    }
+    var dryRunD = String(argv[6]) === "1";
+    var outPayloadD = String(argv[7]);
+    var outCurlCfgD = String(argv[8]);
+
+    var matcherD = CRM.buildContactMatcher(contactsD);
+    var extractedDates = CRM.extractContactDates(abDbsD, matcherD);
+
+    if (!dryRunD && extractedDates.length > 0) {
+      var dBody = {
+        action: "sync.push_dates",
+        key: cfgD.sync_key,
+        dates: extractedDates
+      };
+      writeTextFile(outPayloadD, JSON.stringify(dBody));
+      writeCurlConfig(outCurlCfgD, cfgD.web_app_url, outPayloadD);
+    }
+    return "dates_matched=" + extractedDates.length;
   }
 
   if (cmd === "check-api-ok") {

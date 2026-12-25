@@ -1,13 +1,13 @@
 /**
  * Personal CRM API — shared utilities, MT date math, normalization, safe sheet I/O.
- * Schema v1 | Timezone: America/Denver
+ * Schema v3 | Timezone: America/Denver
  */
 
 var CRM_TZ = 'America/Denver';
 
 var CRM_TABS = {
   Today: ['queue_id','contact_id','name','badge','days_overdue','channel','draft_text','logged_call','saw_in_person','mark_sent','snooze_1w','mute'],
-  Contacts: ['contact_id','name','first_name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','preferred_channel','tier','cadence_days_override','birthday','spouse_kids','context_note','holiday_override','muted','snoozed_until','last_touched_at','last_touched_channel','last_touched_source','apple_contact_id','archived','created_at','updated_at'],
+  Contacts: ['contact_id','name','first_name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','preferred_channel','tier','cadence_days_override','birthday','spouse_kids','context_note','holiday_override','muted','snoozed_until','last_touched_at','last_touched_channel','last_touched_source','apple_contact_id','archived','created_at','updated_at','anniversary'],
   TouchLog: ['touch_id','contact_id','touched_at','channel','direction','source','note','dedupe_key','logged_at'],
   DraftQueue: ['queue_id','contact_id','trigger_type','trigger_key','due_date','channel','draft_text','draft_subject','draft_source','gmail_draft_id','status','snoozed_until','created_at','updated_at','closed_reason'],
   Shortlist_Review: ['keep','suggested_tier','name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','birthday','spouse_kids','last_interaction','interactions_12m','score','score_reason','mothers_day','fathers_day','review_note','apple_contact_id','source','imported_at','committed_contact_id'],
@@ -17,7 +17,8 @@ var CRM_TABS = {
   Calc_Today: ['queue_id','contact_id','name','trigger_type','badge','due_date','days_overdue','channel','phone_e164','email','draft_text','draft_subject','status','last_touched_at','context_note'],
   Calc_Summary: ['key','value'],
   Access: ['principal','kind','level','allowed_actions','key_hint','approved_by','approved_at','revoked_at'],
-  Audit: ['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result']
+  Audit: ['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result'],
+  RecentContext: ['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at']
 };
 
 var VALID_TIERS = ['Inner Circle', 'Close Friends & Family', 'Professional Network', 'Occasional'];
@@ -127,6 +128,7 @@ function randomBase36_(len) {
 function genTouchId_() { return 'T-' + randomBase36_(8); }
 function genQueueId_() { return 'Q-' + randomBase36_(8); }
 function genAuditId_() { return 'A-' + randomBase36_(6); }
+function genContextId_() { return 'C-' + randomBase36_(8); }
 
 function sha256Hex_(input) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input), Utilities.Charset.UTF_8);
@@ -312,4 +314,70 @@ function findAuditByRequestId_(ss, requestId) {
     }
   }
   return null;
+}
+
+
+function normalizeTierInput_(raw) {
+  if (raw === undefined || raw === null) return '';
+  var s = String(raw).trim();
+  if (!s) return '';
+  var upper = s.toUpperCase();
+  if (upper === 'A') return 'Inner Circle';
+  if (upper === 'B') return 'Close Friends & Family';
+  if (upper === 'C') return 'Professional Network';
+  if (upper === 'D') return 'Occasional';
+  return s;
+}
+
+/**
+ * Validates and normalizes a birthday or anniversary string (MM-DD or YYYY-MM-DD).
+ * Returns '' if empty, throws VALIDATION if malformed.
+ */
+function normalizeMonthDay_(raw) {
+  if (raw === undefined || raw === null) return '';
+  var s = String(raw).trim();
+  if (!s) return '';
+  var m = /^(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (!m) throw makeError_('VALIDATION', 'Date must be MM-DD or YYYY-MM-DD: ' + s);
+  var yr = m[1] ? Number(m[1]) : null;
+  var mo = Number(m[2]);
+  var da = Number(m[3]);
+  if (mo < 1 || mo > 12 || da < 1 || da > 31) {
+    throw makeError_('VALIDATION', 'Invalid calendar date: ' + s);
+  }
+  var maxDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  if (da > maxDays) throw makeError_('VALIDATION', 'Invalid day for month: ' + s);
+  if (yr !== null && (yr < 1900 || yr > 2100)) {
+    throw makeError_('VALIDATION', 'Invalid year in date: ' + s);
+  }
+  return (yr !== null ? (yr + '-') : '') + pad2_(mo) + '-' + pad2_(da);
+}
+
+/**
+ * Returns { date_ymd, date_mmdd, days_until } if dateStr (MM-DD or YYYY-MM-DD)
+ * falls within [0, windowDays] of todayYmd (handles Dec->Jan year wrap & Feb 29).
+ */
+function upcomingDateInWindow_(dateStr, todayYmd, windowDays) {
+  if (!dateStr) return null;
+  var s = String(dateStr).trim();
+  var m = /^(?:(\d{4})-)?(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return null;
+  var yearNow = Number(String(todayYmd).slice(0, 4));
+  var candidates = [yearNow, yearNow + 1];
+  var best = null;
+  for (var i = 0; i < candidates.length; i++) {
+    var ymd = birthdayInYear_(s, candidates[i]);
+    if (!ymd) continue;
+    var diff = daysBetweenDates_(todayYmd, ymd);
+    if (diff >= 0 && diff <= windowDays) {
+      if (!best || diff < best.days_until) {
+        best = {
+          date_ymd: ymd,
+          date_mmdd: ymd.slice(5, 10),
+          days_until: diff
+        };
+      }
+    }
+  }
+  return best;
 }

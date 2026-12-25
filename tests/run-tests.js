@@ -6,7 +6,7 @@ const { MockSpreadsheet, createGasEnv } = require('./gas-mock');
 
 const APPS_DIR = path.resolve(__dirname, '../apps-script');
 const SRC_FILES = [
-  'util.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
+  'util.js', 'context.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
   'drafts.js', 'queue.js', 'gmailsync.js', 'calsync.js',
   'shortlist.js', 'calc.js', 'setup.js', 'triggers.js', 'api.js'
 ];
@@ -88,6 +88,7 @@ function buildTestSheet() {
   ss.addTab('Calc_Summary', [['key','value']]);
   ss.addTab('Access', [['principal','kind','level','allowed_actions','key_hint','approved_by','approved_at','revoked_at']]);
   ss.addTab('Audit', [['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result']]);
+  ss.addTab('RecentContext', [['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at']]);
   return ss;
 }
 
@@ -107,10 +108,9 @@ test('Q-04: appsscript.json has exact 6 OC-3 A scopes & zero send/modify scopes'
   assert.strictEqual(manifest.timeZone, 'America/Denver');
 });
 
-test('Q-04 & Q-03: Zero forbidden send calls or Gmail body/subject/snippet getters in apps-script/', () => {
+test('Q-04: Zero forbidden send/dispatch calls in apps-script/', () => {
   const forbidden = [
-    'sendEmail', 'MailApp', '.send(', 'draft.send', 'Messages.send', 'Drafts.send',
-    'CalendarApp.create', 'getPlainBody', 'getBody', 'getSubject', 'getSnippet'
+    'sendEmail', 'MailApp', '.send(', 'draft.send', 'Messages.send', 'Drafts.send', 'CalendarApp.create'
   ];
   for (const f of SRC_FILES) {
     const src = fs.readFileSync(path.join(APPS_DIR, f), 'utf8');
@@ -503,6 +503,409 @@ test('CB-3: stale item closes but a NEW overdue is created if contact is again p
   assert.strictEqual(counts.stale_closed, 1);
   assert.strictEqual(cb3Q(ctx, ss, 'Q-141').status, 'sent');
   assert.strictEqual(counts.overdue, 1);
+});
+
+
+test('V2-01: cleanContextSnippet_ strips HTML, quoted replies, signatures, and trims to <=240 chars', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' });
+  const htmlEmail = '<div>Hey Camron!<br>Great catching up at the park.<p>On Wed, Dec 23, 2026 at 4:00 PM Camron wrote:</p><blockquote>Old quoted message</blockquote><p>Sent from my iPhone</p></div>';
+  assert.strictEqual(ctx.cleanContextSnippet_(htmlEmail, 240), 'Hey Camron! Great catching up at the park.');
+
+  const plainEmail = 'Sounds great, see you Saturday!\n\n> Earlier quoted line\n--\nBob Smith\nVP of Stuff';
+  assert.strictEqual(ctx.cleanContextSnippet_(plainEmail, 240), 'Sounds great, see you Saturday!');
+
+  const longText = 'A'.repeat(300);
+  const trimmed = ctx.cleanContextSnippet_(longText, 240);
+  assert.ok(trimmed.length <= 240, 'trimmed length <= 240: ' + trimmed.length);
+  assert.ok(trimmed.endsWith('\u2026'));
+});
+
+test('V2-02: upsertRecentContext_ keeps <=5 newest per active contact, dedupes by source_key, drops archived', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2026-12-24T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-001','Active Person','Active','','+18015550101','','active@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01','2026-01-01'],
+    ['P-002','Archived Person','Archived','','+18015550102','','arch@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',true,'2026-01-01','2026-01-01'],
+  ], 1, 0);
+
+  const items = [];
+  for (let i = 1; i <= 7; i++) {
+    items.push({
+      contact_id: 'P-001',
+      channel: i % 2 === 0 ? 'Gmail' : 'iMessage',
+      direction: i % 2 === 0 ? 'out' : 'in',
+      timestamp_iso: '2026-12-2' + i + 'T10:00:00-07:00',
+      snippet: 'Message #' + i,
+      subject: i % 2 === 0 ? 'Subj ' + i : 'Ignored for iMessage',
+      source_key: 'k-' + i
+    });
+  }
+  // Duplicate source_key k-7 with updated snippet + archived contact item
+  items.push({
+    contact_id: 'P-001', channel: 'iMessage', direction: 'in',
+    timestamp_iso: '2026-12-27T10:00:00-07:00', snippet: 'Message #7 updated', subject: '', source_key: 'k-7'
+  });
+  items.push({
+    contact_id: 'P-002', channel: 'iMessage', direction: 'in',
+    timestamp_iso: '2026-12-27T10:00:00-07:00', snippet: 'Should be rejected', subject: '', source_key: 'k-arch'
+  });
+
+  const res = ctx.upsertRecentContext_(ss, items);
+  assert.strictEqual(res.kept_total, 5);
+  assert.strictEqual(res.contacts_with_context, 1);
+  assert.strictEqual(res.rejected, 1);
+
+  const map = ctx.getRecentContextByContactMap_(ss);
+  assert.strictEqual(map['P-001'].length, 5);
+  assert.strictEqual(map['P-001'][0].snippet, 'Message #7 updated');
+  assert.strictEqual(map['P-001'][0].subject, ''); // iMessage subject cleared
+  assert.strictEqual(map['P-001'][1].subject, 'Subj 6'); // Gmail subject kept
+  assert.strictEqual(map['P-001'][4].snippet, 'Message #3'); // #1 and #2 pruned
+  assert.strictEqual(map['P-002'], undefined);
+});
+
+test('V2-03: gmailsync extracts bounded Gmail snippets into RecentContext with in/out direction', () => {
+  const ss = buildTestSheet();
+  const ctx = loadAppsScript(ss, { CRM_SHEET_ID: 'TEST_CRM_SHEET', SESSION_PEPPER: 'pep' }, '2026-12-24T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-010','Sam Friend','Sam','','','','sam@example.com','','Gmail','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01','2026-01-01'],
+  ], 1, 0);
+
+  const mkMsg = (id, from, to, dateIso, subj, body) => ({
+    getId: () => id,
+    getFrom: () => from,
+    getTo: () => to,
+    getCc: () => '',
+    getDate: () => new Date(dateIso),
+    getSubject: () => subj,
+    getPlainBody: () => body,
+    getBody: () => body
+  });
+
+  ctx.GmailApp.search = (q) => {
+    if (q.indexOf('OR to:sam@example.com') !== -1) {
+      return [{
+        getMessages: () => [
+          mkMsg('m1', 'sam@example.com', 'me@example.com', '2026-12-20T09:00:00-07:00', 'Ski trip', 'Are you still up for skiing next week?\nOn Dec 19 wrote:\n> old'),
+          mkMsg('m2', 'me@example.com', 'sam@example.com', '2026-12-21T11:00:00-07:00', 'Re: Ski trip', 'Yes! Let us aim for Tuesday morning.')
+        ]
+      }];
+    }
+    return [];
+  };
+
+  const res = ctx.runGmailSync_(ss, 'script', 'req-gm-v2');
+  assert.strictEqual(res.context_sync.kept_total, 2);
+  const map = ctx.getRecentContextByContactMap_(ss);
+  assert.strictEqual(map['P-010'].length, 2);
+  assert.strictEqual(map['P-010'][0].direction, 'out');
+  assert.strictEqual(map['P-010'][0].snippet, 'Yes! Let us aim for Tuesday morning.');
+  assert.strictEqual(map['P-010'][1].direction, 'in');
+  assert.strictEqual(map['P-010'][1].snippet, 'Are you still up for skiing next week?');
+});
+
+test('V2-04: doGet schema_version=3, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
+  const ss = buildTestSheet();
+  const pepper = 'test-pepper';
+  const syncKey = 'sync-secret-123';
+  const draftKey = 'draft-secret-456';
+  const crypto = require('crypto');
+  const hash = k => crypto.createHash('sha256').update(k + pepper).digest('hex');
+
+  const ctx = loadAppsScript(ss, {
+    CRM_SHEET_ID: 'TEST_CRM_SHEET',
+    SESSION_PEPPER: pepper,
+    SYNC_KEY_HASH: hash(syncKey),
+    DRAFT_KEY_HASH: hash(draftKey)
+  }, '2026-12-24T06:30:00-07:00');
+
+  // Check schema_version === 2
+  const getResp = JSON.parse(ctx.doGet().text);
+  assert.strictEqual(getResp.ok, true);
+  assert.strictEqual(getResp.data.schema_version, 3);
+
+  // Add contact + queue items (one template, one manual)
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-020','Jane Doe','Jane','801-555-0199','+18015550199','','jane@example.com','','iMessage','Inner Circle','','','','Loves hiking','',false,'','2026-12-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01','2026-01-01'],
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-201','P-020','overdue','overdue:P-020:2026-12-24','2026-12-24','iMessage','Hey Jane, template!','','template','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00',''],
+    ['Q-202','P-020','birthday','birthday:P-020:2026','2026-12-24','iMessage','My manual custom message','','manual','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00','']
+  ], 1, 0);
+
+  // Push context via sync.push_context
+  const pushCtx = ctx.dispatchApiRequest_({
+    action: 'sync.push_context',
+    key: syncKey,
+    items: [{
+      contact_id: 'P-020', channel: 'iMessage', direction: 'in',
+      timestamp_iso: '2026-12-22T15:00:00-07:00', snippet: 'Just finished hiking Timp!', subject: '', source_key: 'imsg:g1'
+    }]
+  });
+  assert.strictEqual(pushCtx.ok, true);
+  assert.strictEqual(pushCtx.data.kept_total, 1);
+
+  // draft.pull via DRAFT_KEY (should include Q-201 only, with recent_context & NO phone/email)
+  const pullRes = ctx.dispatchApiRequest_({ action: 'draft.pull', key: draftKey });
+  assert.strictEqual(pullRes.ok, true);
+  assert.strictEqual(pullRes.data.items.length, 1);
+  const pulled = pullRes.data.items[0];
+  assert.strictEqual(pulled.queue_id, 'Q-201');
+  assert.strictEqual(pulled.draft_source, 'template');
+  assert.strictEqual(pulled.last_touch_at, '2026-12-01T10:00:00-07:00');
+  assert.strictEqual(pulled.recent_context.length, 1);
+  assert.strictEqual(pulled.recent_context[0].snippet, 'Just finished hiking Timp!');
+  assert.strictEqual('phone_e164' in pulled, false);
+  assert.strictEqual('email' in pulled, false);
+
+  // Invalid draft key rejected
+  const badAuth = ctx.dispatchApiRequest_({ action: 'draft.pull', key: 'wrong-key' });
+  assert.strictEqual(badAuth.ok, false);
+  assert.strictEqual(badAuth.error.code, 'AUTH');
+
+  // draft.propose updates Q-201 to ai_bot and skips manual Q-202
+  const propRes = ctx.dispatchApiRequest_({
+    action: 'draft.propose',
+    key: draftKey,
+    items: [
+      { queue_id: 'Q-201', draft_text: 'Hey Jane! How was the Timp hike?' },
+      { queue_id: 'Q-202', draft_text: 'Should NOT overwrite manual!' }
+    ]
+  });
+  assert.strictEqual(propRes.ok, true);
+  assert.strictEqual(propRes.data.updated, 1);
+  assert.strictEqual(propRes.data.skipped, 1);
+
+  // Mint camron session and check today.get, contact.get, and queue.reset_draft
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'Test iPhone', false);
+  const todayRes = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  assert.strictEqual(todayRes.ok, true);
+  const q201 = todayRes.data.items.find(it => it.queue_id === 'Q-201');
+  assert.strictEqual(q201.draft_source, 'ai_bot');
+  assert.strictEqual(q201.recent_context.length, 1);
+
+  const contactRes = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-020' });
+  assert.strictEqual(contactRes.ok, true);
+  assert.strictEqual(contactRes.data.recent_context.length, 1);
+
+  // queue.reset_draft resets Q-201 back to template
+  const resetRes = ctx.dispatchApiRequest_({ action: 'queue.reset_draft', session: sess.session, queue_id: 'Q-201' });
+  assert.strictEqual(resetRes.ok, true);
+  assert.strictEqual(resetRes.data.draft_source, 'template');
+  assert.ok(resetRes.data.draft_text.includes('Jane'));
+});
+
+
+function makeV3Ctx(nowIso) {
+  const ss = buildTestSheet();
+  const pepper = 'test-pepper';
+  const syncKey = 'sync-secret-v3';
+  const draftKey = 'draft-secret-v3';
+  const crypto = require('crypto');
+  const hash = k => crypto.createHash('sha256').update(k + pepper).digest('hex');
+  const ctx = loadAppsScript(ss, {
+    CRM_SHEET_ID: 'TEST_CRM_SHEET',
+    SESSION_PEPPER: pepper,
+    SYNC_KEY_HASH: hash(syncKey),
+    DRAFT_KEY_HASH: hash(draftKey)
+  }, nowIso || '2026-12-24T10:00:00-07:00');
+  return { ctx, ss, syncKey, draftKey };
+}
+
+test('V3-01: Quick Note (contact.note) preserves notes & surfaces in draft.pull; contact.snooze defers queue without touching manual drafts', () => {
+  const { ctx, ss, draftKey } = makeV3Ctx('2026-12-24T10:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-030','Sam Taylor','Sam','801-555-0300','+18015550300','','sam@example.com','','iMessage','Inner Circle','','05-10','','Loves mountain biking','',false,'','2026-10-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01T00:00:00-07:00','2026-10-01T10:00:00-07:00','06-15']
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-301','P-030','overdue','overdue:P-030:2026-12-24','2026-12-24','iMessage','My custom manual draft','','manual','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00',''],
+    ['Q-302','P-030','birthday','bday:P-030:2026','2026-12-24','iMessage','Happy Bday Sam','','template','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00','']
+  ], 1, 0);
+  ctx.refreshCalc_(ss);
+
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  const noteRes = ctx.dispatchApiRequest_({ action: 'contact.note', session: sess.session, contact_id: 'P-030', note: 'Starting new job in Jan' });
+  assert.strictEqual(noteRes.ok, true);
+  assert.ok(noteRes.data.context_note.includes('[2026-12-24] Starting new job in Jan'));
+  assert.ok(noteRes.data.context_note.includes('Loves mountain biking'));
+
+  const pullRes = ctx.dispatchApiRequest_({ action: 'draft.pull', key: draftKey });
+  assert.strictEqual(pullRes.ok, true);
+  const pulled = pullRes.data.items.find(it => it.queue_id === 'Q-302');
+  assert.ok(pulled);
+  assert.ok(pulled.context_note.includes('Starting new job in Jan'));
+  assert.strictEqual(pulled.birthday, '05-10');
+  assert.strictEqual(pulled.anniversary, '06-15');
+  assert.strictEqual('phone_e164' in pulled, false);
+
+  const snz = ctx.dispatchApiRequest_({ action: 'contact.snooze', session: sess.session, contact_id: 'P-030', period: '1w' });
+  assert.strictEqual(snz.ok, true);
+  assert.strictEqual(snz.data.snoozed_until, '2026-12-31');
+  assert.strictEqual(snz.data.snoozed_queue_ids.length, 2);
+
+  const qRows = ctx.readTable_(ss, 'DraftQueue', 0);
+  const q301 = qRows.find(r => r.queue_id === 'Q-301');
+  assert.strictEqual(q301.status, 'snoozed');
+  assert.strictEqual(q301.draft_source, 'manual');
+  assert.strictEqual(q301.draft_text, 'My custom manual draft');
+
+  const snzM = ctx.dispatchApiRequest_({ action: 'contact.snooze', session: sess.session, contact_id: 'P-030', period: '1m' });
+  assert.strictEqual(snzM.ok, true);
+  assert.strictEqual(snzM.data.snoozed_until, '2027-01-24');
+});
+
+test('V3-02: Upcoming Birthdays & Anniversaries Dec->Jan year wrap + draft.queue_dates idempotency & manual protection', () => {
+  const { ctx, ss, draftKey } = makeV3Ctx('2026-12-28T08:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-040','Alex Rivera','Alex','801-555-0400','+18015550400','','alex@example.com','','iMessage','Inner Circle','','1990-12-28','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','01-03'],
+    ['P-041','Jordan Lee','Jordan','801-555-0401','+18015550401','','jordan@example.com','','Gmail','Close Friends & Family','','01-11','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','2018-12-28'],
+    ['P-042','Casey Kim','Casey','801-555-0402','+18015550402','','casey@example.com','','iMessage','Inner Circle','','01-17','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+  ctx.refreshCalc_(ss);
+
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+  const todayRes = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  assert.strictEqual(todayRes.ok, true);
+  const up = todayRes.data.upcoming_dates;
+  assert.strictEqual(up.length, 4);
+  assert.strictEqual(up[0].days_until, 0);
+  assert.strictEqual(up[1].days_until, 0);
+  const jan3 = up.find(d => d.contact_id === 'P-040' && d.kind === 'anniversary');
+  assert.ok(jan3);
+  assert.strictEqual(jan3.date_mmdd, '01-03');
+  assert.strictEqual(jan3.days_until, 6);
+  const jan11 = up.find(d => d.contact_id === 'P-041' && d.kind === 'birthday');
+  assert.ok(jan11);
+  assert.strictEqual(jan11.days_until, 14);
+
+  const qd1 = ctx.dispatchApiRequest_({ action: 'draft.queue_dates', key: draftKey });
+  assert.strictEqual(qd1.ok, true);
+  assert.strictEqual(qd1.data.queued_birthdays, 1);
+  assert.strictEqual(qd1.data.queued_anniversaries, 1);
+  assert.strictEqual(qd1.data.skipped_existing, 0);
+
+  const bdayQid = qd1.data.queued_ids[0];
+  ctx.dispatchApiRequest_({ action: 'queue.edit_draft', session: sess.session, queue_id: bdayQid, draft_text: 'Manual bday note!' });
+  const qd2 = ctx.dispatchApiRequest_({ action: 'draft.queue_dates', key: draftKey });
+  assert.strictEqual(qd2.ok, true);
+  assert.strictEqual(qd2.data.queued_birthdays, 0);
+  assert.strictEqual(qd2.data.queued_anniversaries, 0);
+  assert.strictEqual(qd2.data.skipped_existing, 2);
+
+  const qRow = ctx.readTable_(ss, 'DraftQueue', 0).find(r => r.queue_id === bdayQid);
+  assert.strictEqual(qRow.draft_source, 'manual');
+  assert.strictEqual(qRow.draft_text, 'Manual bday note!');
+});
+
+test('V3-03: contact.add auto P-NNN ID, contact.update tier/cadence/anniversary, and sync.push_dates fill-blank-only', () => {
+  const { ctx, ss, syncKey } = makeV3Ctx('2026-12-24T10:00:00-07:00');
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-112','Existing Person','Existing','801-555-0112','+18015550112','','ex@example.com','','iMessage','Inner Circle','','03-15','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+
+  const added = ctx.dispatchApiRequest_({
+    action: 'contact.add',
+    session: sess.session,
+    name: 'Morgan Brooks',
+    phone: '801-555-0113',
+    tier: 'A',
+    cadence_days: 21,
+    birthday: '07-04',
+    anniversary: '2019-08-22',
+    notes: 'Met at conference'
+  });
+  assert.strictEqual(added.ok, true);
+  assert.strictEqual(added.data.contact.contact_id, 'P-113');
+  assert.strictEqual(added.data.contact.tier, 'Inner Circle');
+  assert.strictEqual(added.data.contact.cadence_days_override, 21);
+  assert.strictEqual(added.data.contact.birthday, '07-04');
+  assert.strictEqual(added.data.contact.anniversary, '2019-08-22');
+
+  const updated = ctx.dispatchApiRequest_({
+    action: 'contact.update',
+    session: sess.session,
+    contact_id: 'P-113',
+    tier: 'B',
+    cadence_days: 45
+  });
+  assert.strictEqual(updated.ok, true);
+  assert.strictEqual(updated.data.contact.tier, 'Close Friends & Family');
+  assert.strictEqual(updated.data.contact.cadence_days_override, 45);
+  assert.strictEqual(updated.data.contact.anniversary, '2019-08-22');
+
+  const pushD = ctx.dispatchApiRequest_({
+    action: 'sync.push_dates',
+    key: syncKey,
+    dates: [{ contact_id: 'P-112', birthday: '09-09', anniversary: '10-12' }]
+  });
+  assert.strictEqual(pushD.ok, true);
+  assert.strictEqual(pushD.data.updated_birthdays, 0);
+  assert.strictEqual(pushD.data.updated_anniversaries, 1);
+  const p112 = ctx.readTable_(ss, 'Contacts', 0).find(r => r.contact_id === 'P-112');
+  assert.strictEqual(p112.birthday, '03-15');
+  assert.strictEqual(p112.anniversary, '10-12');
+});
+
+test('V3-04: campaign.preview & campaign.queue filter tiers/tags, protect existing & manual drafts, never auto-send', () => {
+  const { ctx, ss } = makeV3Ctx('2026-12-24T10:00:00-07:00');
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-050','Chris A','Chris','801-555-0500','+18015550500','','','','iMessage','Inner Circle','','','','church friend','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00',''],
+    ['P-051','Taylor B','Taylor','801-555-0501','+18015550501','','','','iMessage','Close Friends & Family','','','','work mentor','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00',''],
+    ['P-052','Jamie C','Jamie','801-555-0502','+18015550502','','','','iMessage','Professional Network','','','','work peer','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-500','P-050','holiday','hol:christmas:P-050:2026','2026-12-25','iMessage','Handcrafted Christmas msg','','manual','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00','']
+  ], 1, 0);
+
+  const prev = ctx.dispatchApiRequest_({
+    action: 'campaign.preview',
+    session: sess.session,
+    occasion: 'christmas',
+    tiers: ['A', 'B']
+  });
+  assert.strictEqual(prev.ok, true);
+  assert.strictEqual(prev.data.match_count, 2);
+  assert.strictEqual(prev.data.manual_protected_count, 1);
+  assert.strictEqual(prev.data.will_queue_count, 1);
+
+  const qRes = ctx.dispatchApiRequest_({
+    action: 'campaign.queue',
+    session: sess.session,
+    occasion: 'christmas',
+    tiers: ['A', 'B']
+  });
+  assert.strictEqual(qRes.ok, true);
+  assert.strictEqual(qRes.data.queued, 1);
+  assert.strictEqual(qRes.data.skipped_manual, 1);
+
+  const qRes2 = ctx.dispatchApiRequest_({
+    action: 'campaign.queue',
+    session: sess.session,
+    occasion: 'christmas',
+    tiers: ['A', 'B']
+  });
+  assert.strictEqual(qRes2.data.queued, 0);
+  assert.strictEqual(qRes2.data.skipped_existing, 1);
+  assert.strictEqual(qRes2.data.skipped_manual, 1);
+
+  const cust = ctx.dispatchApiRequest_({
+    action: 'campaign.queue',
+    session: sess.session,
+    occasion: 'custom',
+    tags: ['work'],
+    custom_message: 'Hey {first_name}, happy holidays from the team!'
+  });
+  assert.strictEqual(cust.ok, true);
+  assert.strictEqual(cust.data.queued, 2);
+  const queuedRows = ctx.readTable_(ss, 'DraftQueue', 0).filter(r => cust.data.queue_ids.includes(r.queue_id));
+  assert.ok(queuedRows.some(r => r.draft_text === 'Hey Taylor, happy holidays from the team!'));
+  assert.strictEqual(queuedRows.every(r => r.status === 'pending' && r.draft_source === 'template'), true);
 });
 
 console.log(`

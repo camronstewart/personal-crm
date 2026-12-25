@@ -27,7 +27,9 @@
     tab: "today", // today | contacts | log | settings
     authError: "",
     authBusy: false,
-    today: { items: [], summary: {}, loading: false, loaded: false, error: "" },
+    today: { items: [], summary: {}, upcoming_dates: [], loading: false, loaded: false, error: "" },
+    inlineTierQueueId: null,
+    openNoteContactId: null,
     editingQueueId: null,
     draftEditText: "",
     draftEditSubject: "",
@@ -346,6 +348,7 @@
     if (cached && cached.data) {
       state.today.items = Array.isArray(cached.data.items) ? cached.data.items : [];
       state.today.summary = cached.data.summary || {};
+      state.today.upcoming_dates = Array.isArray(cached.data.upcoming_dates) ? cached.data.upcoming_dates : [];
       state.today.loaded = true;
     }
     render();
@@ -362,6 +365,7 @@
       const data = await API.call("today.get", {}, { readOnly: true });
       state.today.items = Array.isArray(data.items) ? data.items : [];
       state.today.summary = data.summary || {};
+      state.today.upcoming_dates = Array.isArray(data.upcoming_dates) ? data.upcoming_dates : [];
       state.today.loaded = true;
       state.today.loading = false;
       API.setTodayCache(data);
@@ -476,8 +480,9 @@
           "</div>" +
           '<div class="header-actions">' +
             '<span id="save-pill-slot">' + renderSavePillHtml() + "</span>" +
-            (state.tab === "contacts"
-              ? '<button type="button" class="btn btn-primary" id="add-contact-btn">+ Add</button>'
+            (state.tab === "today" || state.tab === "contacts"
+              ? '<button type="button" class="btn btn-secondary header-btn-compact" id="open-campaign-btn">Campaign</button>' +
+                '<button type="button" class="btn btn-primary header-btn-compact" id="add-contact-btn">+ Add</button>'
               : "") +
             (state.tab === "today"
               ? '<button type="button" class="btn-icon" id="refresh-today-btn" aria-label="Refresh today">' + svgRefresh() + "</button>"
@@ -517,8 +522,38 @@
   }
 
   /* ---------- Today Tab (§9.1) ---------- */
+
+  function renderUpcomingDatesStrip() {
+    const list = state.today.upcoming_dates || [];
+    if (list.length === 0) return "";
+    const hasToday = list.some((d) => Number(d.days_until) === 0);
+    return (
+      '<section class="upcoming-strip" aria-label="Upcoming birthdays and anniversaries">' +
+        '<div class="upcoming-strip-head">' +
+          '<span class="upcoming-strip-title">🎂 Upcoming Birthdays &amp; Anniversaries</span>' +
+          (hasToday
+            ? '<button type="button" class="quick-note-btn" id="queue-today-dates-btn">Queue today\'s</button>'
+            : "") +
+        "</div>" +
+        '<div class="upcoming-chips">' +
+          list.map((d) => {
+            const icon = d.kind === "anniversary" ? "💍" : "🎂";
+            const isToday = Number(d.days_until) === 0;
+            const when = isToday ? "Today!" : ("in " + d.days_until + "d · " + d.date_mmdd);
+            return (
+              '<button type="button" class="upcoming-chip' + (isToday ? " is-today" : "") + '" data-open-contact="' + esc(d.contact_id) + '">' +
+                '<span>' + icon + " " + esc(d.first_name || d.display_name) + "</span>" +
+                '<span class="upcoming-chip-meta">' + esc(when) + "</span>" +
+              "</button>"
+            );
+          }).join("") +
+        "</div>" +
+      "</section>"
+    );
+  }
+
   function renderTodayTab() {
-    let html = "";
+    let html = renderUpcomingDatesStrip();
     if (state.today.error) {
       html += '<div class="error-banner" role="alert">' + esc(state.today.error) + "</div>";
     }
@@ -552,7 +587,9 @@
 
     let badgeClass = "trigger-badge";
     if (item.trigger_type === "birthday" || item.trigger_type === "birthday_heads_up") badgeClass += " is-birthday";
+    else if (item.trigger_type === "anniversary") badgeClass += " is-anniversary";
     else if (item.trigger_type === "holiday") badgeClass += " is-holiday";
+    else if (item.trigger_type === "campaign") badgeClass += " is-campaign";
     else if (item.trigger_type === "overdue") badgeClass += " is-overdue";
 
     let badgeText = item.badge || "⏰ Overdue";
@@ -595,10 +632,26 @@
           '<span class="' + badgeClass + '">' + esc(badgeText) + "</span>" +
           '<span class="header-date">' + esc(item.channel || "") + "</span>" +
         "</div>" +
-        "<div>" +
+        '<div class="card-meta-bar">' +
           '<h2 class="card-contact-name">' + esc(item.name) + "</h2>" +
-          (item.context_note ? '<p class="card-context">' + esc(item.context_note) + "</p>" : "") +
+          '<button type="button" class="tier-inline-btn" data-action="toggle-inline-tier" data-qid="' + qid + '" aria-label="Edit tier and cadence for ' + esc(item.name) + '">' +
+            esc((item.tier ? shortTier(item.tier) : "Tier") + (item.cadence_days ? " · " + item.cadence_days + "d" : "") + " ✎") +
+          "</button>" +
         "</div>" +
+        (state.inlineTierQueueId === item.queue_id
+          ? '<form class="inline-tier-editor" data-inline-tier-form="' + esc(item.contact_id) + '" data-qid="' + qid + '">' +
+              '<select aria-label="Tier" name="tier">' +
+                TIERS.map((t) => '<option value="' + esc(t.value) + '"' + (item.tier === t.value ? " selected" : "") + ">" + esc(t.value) + "</option>").join("") +
+              "</select>" +
+              '<input type="number" name="cadence" min="1" max="730" value="' + esc(item.cadence_days_override || "") + '" placeholder="Days" aria-label="Cadence days override">' +
+              '<button type="submit" class="quick-note-btn">Save</button>' +
+            "</form>"
+          : "") +
+        (item.context_note ? '<p class="card-context">' + esc(item.context_note) + "</p>" : "") +
+        '<form class="quick-note-row" data-quick-note-cid="' + esc(item.contact_id) + '">' +
+          '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Quick note (saved for AI drafts)…" aria-label="Quick note for ' + esc(item.name) + '">' +
+          '<button type="submit" class="quick-note-btn">Save</button>' +
+        "</form>" +
         draftSection +
         primaryAction +
         '<div class="touch-row">' +
@@ -607,8 +660,8 @@
         "</div>" +
         '<div class="card-footer">' +
           '<div class="snooze-group">' +
-            '<button type="button" class="btn-link" data-action="snooze-1w" data-qid="' + qid + '">Snooze 1w</button>' +
-            '<button type="button" class="btn-link" data-action="snooze-1m" data-qid="' + qid + '">1m</button>' +
+            '<button type="button" class="snooze-pill" data-action="snooze-1w" data-qid="' + qid + '">⏰ +1w</button>' +
+            '<button type="button" class="snooze-pill" data-action="snooze-1m" data-qid="' + qid + '">+1m</button>' +
           "</div>" +
           '<button type="button" class="btn-link" data-action="more-menu" data-qid="' + qid + '" aria-label="More options for ' + esc(item.name) + '">' + svgMore() + "</button>" +
         "</div>" +
@@ -637,14 +690,35 @@
             const statusText = c.muted
               ? "muted 🔕"
               : (c.overdue ? (c.days_since + " d ⏰") : daysText);
+            const dateBits = [
+              c.birthday ? ("🎂 " + c.birthday) : "",
+              c.anniversary ? ("💍 " + c.anniversary) : ""
+            ].filter(Boolean).join(" · ");
+            const noteOpen = state.openNoteContactId === c.contact_id;
             return (
-              '<button type="button" class="contact-row" data-open-contact="' + esc(c.contact_id) + '">' +
-                '<div class="contact-row-main">' +
-                  '<div class="contact-row-name">' + esc(c.name) + "</div>" +
-                  '<div class="contact-row-sub">' + esc(shortTier(c.tier) + (c.preferred_channel ? " · " + c.preferred_channel : "")) + "</div>" +
+              '<article class="contact-card-v3" data-cid="' + esc(c.contact_id) + '">' +
+                '<div class="contact-card-top">' +
+                  '<button type="button" class="contact-card-open" data-open-contact="' + esc(c.contact_id) + '">' +
+                    '<span class="contact-row-name">' + esc(c.name) + "</span>" +
+                    '<span class="contact-row-sub">' + esc((c.preferred_channel || "iMessage") + (c.cadence_days ? " · " + c.cadence_days + "d" : "") + (dateBits ? " · " + dateBits : "")) + "</span>" +
+                  "</button>" +
+                  '<div class="contact-row-status tabular' + (c.overdue && !c.muted ? " is-overdue" : "") + '">' + esc(statusText) + "</div>" +
                 "</div>" +
-                '<div class="contact-row-status tabular' + (c.overdue && !c.muted ? " is-overdue" : "") + '">' + esc(statusText) + "</div>" +
-              "</button>"
+                (c.context_note ? '<p class="card-context" style="margin:0">' + esc(c.context_note) + "</p>" : "") +
+                '<div class="contact-card-controls">' +
+                  '<select class="contact-tier-select" data-inline-tier-cid="' + esc(c.contact_id) + '" aria-label="Tier for ' + esc(c.name) + '">' +
+                    TIERS.map((t) => '<option value="' + esc(t.value) + '"' + (c.tier === t.value ? " selected" : "") + ">" + esc(t.value) + "</option>").join("") +
+                  "</select>" +
+                  '<button type="button" class="snooze-pill" data-contact-snooze-cid="' + esc(c.contact_id) + '" data-period="1w">+1w</button>' +
+                  '<button type="button" class="snooze-pill" data-toggle-contact-note="' + esc(c.contact_id) + '">Note</button>' +
+                "</div>" +
+                (noteOpen
+                  ? '<form class="quick-note-row" data-quick-note-cid="' + esc(c.contact_id) + '">' +
+                      '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Add quick note…" aria-label="Quick note for ' + esc(c.name) + '">' +
+                      '<button type="submit" class="quick-note-btn">Save</button>' +
+                    "</form>"
+                  : "") +
+              "</article>"
             );
           }).join("") +
         "</div>";
@@ -917,7 +991,7 @@
   function validatePhoneField(val) {
     const v = String(val || "").trim();
     if (!v) return "";
-    const digits = v.replace(/D/g, "");
+    const digits = v.replace(/\D/g, "");
     if (v.startsWith("+")) {
       if (digits.length < 8 || digits.length > 15) return "Enter a valid international phone (e.g., +44 20 7946 0958).";
       return "";
@@ -929,13 +1003,13 @@
   function validateEmailField(val) {
     const v = String(val || "").trim();
     if (!v) return "";
-    return /^[^s@]+@[^s@]+.[^s@]+$/.test(v) ? "" : "Enter a valid email address.";
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? "" : "Enter a valid email address.";
   }
 
   function validateBirthdayField(val) {
-    const v = String(val || "").trim();
-    if (!v) return "";
-    return /^(?:d{4}-)?(0[1-9]|1[0-2])-(0[1-9]|[12]d|3[01])$/.test(v) ? "" : "Use YYYY-MM-DD or MM-DD.";
+    if (!val) return "";
+    if (!/^(\d{4}-)?\d{2}-\d{2}$/.test(val.trim())) return "Use MM-DD or YYYY-MM-DD";
+    return "";
   }
 
   async function openContactEditor(contactId) {
@@ -952,6 +1026,7 @@
       tier: "Close Friends & Family",
       cadence_days_override: "",
       birthday: "",
+      anniversary: "",
       spouse_kids: "",
       context_note: "",
       holiday_override: "",
@@ -1007,9 +1082,10 @@
           '<div class="field"><label for="ce-cadence">Cadence override (d)</label><input id="ce-cadence" type="number" min="1" max="730" value="' + esc(contact.cadence_days_override) + '" placeholder="Default"></div>' +
         "</div>" +
         '<div class="form-grid-2">' +
-          '<div class="field"><label for="ce-birthday">Birthday</label><input id="ce-birthday" type="text" placeholder="YYYY-MM-DD or MM-DD" value="' + esc(contact.birthday) + '"></div>' +
-          '<div class="field"><label for="ce-spouse">Spouse / kids</label><input id="ce-spouse" type="text" value="' + esc(contact.spouse_kids) + '"></div>' +
+          '<div class="field"><label for="ce-birthday">Birthday</label><input id="ce-birthday" type="text" placeholder="MM-DD or YYYY-MM-DD" value="' + esc(contact.birthday) + '"></div>' +
+          '<div class="field"><label for="ce-anniversary">Anniversary</label><input id="ce-anniversary" type="text" placeholder="MM-DD or YYYY-MM-DD" value="' + esc(contact.anniversary || "") + '"></div>' +
         "</div>" +
+        '<div class="field"><label for="ce-spouse">Spouse / kids</label><input id="ce-spouse" type="text" value="' + esc(contact.spouse_kids) + '"></div>' +
         '<div class="field"><label for="ce-note">Context note</label><textarea id="ce-note" placeholder="How you know them, interests, recent life updates…">' + esc(contact.context_note) + "</textarea></div>" +
         '<div class="field"><label for="ce-hol-mode">Holidays</label>' +
           '<select id="ce-hol-mode">' +
@@ -1071,6 +1147,7 @@
         const email = body.querySelector("#ce-email").value.trim();
         const altEmails = body.querySelector("#ce-alt-emails").value.trim();
         const bday = body.querySelector("#ce-birthday").value.trim();
+        const anniv = body.querySelector("#ce-anniversary").value.trim();
 
         if (!name) return showErr("Full name is required.");
         const phoneErr = validatePhoneField(phoneRaw);
@@ -1087,6 +1164,8 @@
         }
         const bErr = validateBirthdayField(bday);
         if (bErr) return showErr("Birthday: " + bErr);
+        const aErr = validateBirthdayField(anniv);
+        if (aErr) return showErr("Anniversary: " + aErr);
 
         let holidayOverride = "";
         if (holSel.value === "ALL") holidayOverride = "ALL";
@@ -1107,6 +1186,7 @@
           tier: body.querySelector("#ce-tier").value,
           cadence_days_override: body.querySelector("#ce-cadence").value.trim(),
           birthday: bday,
+          anniversary: anniv,
           spouse_kids: body.querySelector("#ce-spouse").value.trim(),
           context_note: body.querySelector("#ce-note").value.trim(),
           holiday_override: holidayOverride,
@@ -1148,6 +1228,149 @@
     });
   }
 
+
+  const CAMPAIGN_OCCASIONS = [
+    { key: "new_years", label: "🎆 New Year's", defaultMsg: "Happy New Year {first_name}! Hope this year brings great things for you and yours." },
+    { key: "thanksgiving", label: "🦃 Thanksgiving", defaultMsg: "Happy Thanksgiving {first_name}! Grateful to have you in my corner — hope you have a great day." },
+    { key: "christmas", label: "🎄 Christmas", defaultMsg: "Merry Christmas {first_name}! Wishing you and your family a wonderful holiday." },
+    { key: "custom", label: "✏️ Custom", defaultMsg: "Hey {first_name}, hope you're doing great! Just wanted to check in." }
+  ];
+
+  function openCampaignSheet() {
+    let selectedOccasion = "new_years";
+    let lastPreview = null;
+
+    const html =
+      '<form id="campaign-form" class="sheet-actions" novalidate>' +
+        '<div id="camp-error" class="error-banner" style="display:none" role="alert"></div>' +
+        '<div class="field"><label>Occasion</label>' +
+          '<div class="occasion-grid" role="group" aria-label="Campaign occasion">' +
+            CAMPAIGN_OCCASIONS.map((o) =>
+              '<button type="button" class="occasion-pill' + (o.key === selectedOccasion ? " is-active" : "") + '" data-occasion="' + esc(o.key) + '">' + esc(o.label) + "</button>"
+            ).join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="field"><label>Target tiers</label>' +
+          '<div class="tier-pick-grid">' +
+            TIERS.map((t, idx) =>
+              '<label class="checkbox-label"><input type="checkbox" name="camp_tier" value="' + esc(t.value) + '"' + (idx < 2 ? " checked" : "") + '><span>' + esc(t.short) + "</span></label>"
+            ).join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="field"><label for="camp-tags">Tag / keyword filter (optional)</label>' +
+          '<input id="camp-tags" type="text" placeholder="e.g. work, church, family">' +
+        "</div>" +
+        '<div class="field"><label for="camp-msg">Message template (supports {first_name})</label>' +
+          '<textarea id="camp-msg">' + esc(CAMPAIGN_OCCASIONS[0].defaultMsg) + "</textarea>" +
+        "</div>" +
+        '<div class="campaign-preview-box" id="camp-preview-box">' +
+          '<div class="campaign-preview-count" id="camp-preview-count">Calculating matches…</div>' +
+          '<div class="field-hint" id="camp-preview-names" style="margin:0"></div>' +
+          '<div class="campaign-preview-sample" id="camp-preview-sample"></div>' +
+        "</div>" +
+        '<button type="submit" class="btn btn-primary btn-full" id="camp-queue-btn">Queue Drafts</button>' +
+        '<p class="campaign-safety-note">Drafts only — nothing sends automatically. Manual edits &amp; sent items are never overwritten.</p>' +
+      "</form>";
+
+    openSheetModal("New Campaign", html, (body) => {
+      const form = body.querySelector("#campaign-form");
+      const errBox = body.querySelector("#camp-error");
+      const msgEl = body.querySelector("#camp-msg");
+      const tagsEl = body.querySelector("#camp-tags");
+      const countEl = body.querySelector("#camp-preview-count");
+      const namesEl = body.querySelector("#camp-preview-names");
+      const sampleEl = body.querySelector("#camp-preview-sample");
+      const queueBtn = body.querySelector("#camp-queue-btn");
+
+      function getPayload() {
+        const tiers = Array.from(body.querySelectorAll('input[name="camp_tier"]:checked')).map((el) => el.value);
+        const tags = tagsEl.value.split(",").map((s) => s.trim()).filter(Boolean);
+        return {
+          occasion: selectedOccasion,
+          tiers: tiers,
+          tags: tags,
+          custom_message: msgEl.value.trim()
+        };
+      }
+
+      let previewTimer = null;
+      async function refreshPreview() {
+        errBox.style.display = "none";
+        const payload = getPayload();
+        if (selectedOccasion === "custom" && !payload.custom_message) {
+          countEl.textContent = "Enter a custom message to preview";
+          namesEl.textContent = "";
+          sampleEl.textContent = "";
+          queueBtn.disabled = true;
+          return;
+        }
+        try {
+          const res = await API.call("campaign.preview", payload, { readOnly: true });
+          lastPreview = res;
+          const willQ = Number(res.will_queue_count || 0);
+          const matchC = Number(res.match_count || 0);
+          const skipped = Number(res.already_queued_count || 0) + Number(res.manual_protected_count || 0);
+          countEl.textContent = matchC + (matchC === 1 ? " contact matches" : " contacts match") + " · " + willQ + " to queue" + (skipped > 0 ? (" (" + skipped + " skipped/protected)") : "");
+          namesEl.textContent = (res.preview_names && res.preview_names.length > 0)
+            ? "Preview: " + res.preview_names.join(", ") + (matchC > res.preview_names.length ? "…" : "")
+            : "No matching active contacts.";
+          sampleEl.textContent = res.sample_draft ? ("Sample: " + res.sample_draft) : "";
+          queueBtn.disabled = willQ === 0;
+          queueBtn.textContent = willQ > 0 ? ("Queue " + willQ + (willQ === 1 ? " Draft" : " Drafts")) : "No new drafts to queue";
+        } catch (err) {
+          countEl.textContent = "Preview unavailable";
+          errBox.textContent = err.message || "Could not preview campaign.";
+          errBox.style.display = "block";
+        }
+      }
+
+      body.querySelectorAll("[data-occasion]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedOccasion = btn.getAttribute("data-occasion");
+          body.querySelectorAll("[data-occasion]").forEach((b) => b.classList.toggle("is-active", b === btn));
+          const found = CAMPAIGN_OCCASIONS.find((o) => o.key === selectedOccasion);
+          if (found) msgEl.value = found.defaultMsg;
+          refreshPreview();
+        });
+      });
+
+      body.querySelectorAll('input[name="camp_tier"]').forEach((cb) => {
+        cb.addEventListener("change", refreshPreview);
+      });
+      tagsEl.addEventListener("input", () => {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(refreshPreview, 200);
+      });
+      msgEl.addEventListener("input", () => {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(refreshPreview, 200);
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        errBox.style.display = "none";
+        const payload = getPayload();
+        queueBtn.disabled = true;
+        queueBtn.textContent = "Queueing drafts…";
+        try {
+          const res = await runActionWithStatus(() => API.call("campaign.queue", payload));
+          closeModal();
+          const n = Number(res && res.queued || 0);
+          showToast("Queued " + n + (n === 1 ? " campaign draft ✓" : " campaign drafts ✓"));
+          state.tab = "today";
+          await refreshToday(true);
+        } catch (err) {
+          queueBtn.disabled = false;
+          queueBtn.textContent = "Queue Drafts";
+          errBox.textContent = err.message || "Could not queue campaign.";
+          errBox.style.display = "block";
+        }
+      });
+
+      refreshPreview();
+    });
+  }
+
   /* ---------- Event Binding ---------- */
   function bindEvents() {
     // Bottom nav
@@ -1177,6 +1400,24 @@
 
     const addContactBtn = document.getElementById("add-contact-btn");
     if (addContactBtn) addContactBtn.addEventListener("click", () => openContactEditor(null));
+
+    const openCampaignBtn = document.getElementById("open-campaign-btn");
+    if (openCampaignBtn) openCampaignBtn.addEventListener("click", () => openCampaignSheet());
+
+    const queueDatesBtn = document.getElementById("queue-today-dates-btn");
+    if (queueDatesBtn) {
+      queueDatesBtn.addEventListener("click", async () => {
+        queueDatesBtn.disabled = true;
+        try {
+          const res = await runActionWithStatus(() => API.call("dates.queue_today", {}));
+          const added = Number((res && res.queued_birthdays) || 0) + Number((res && res.queued_anniversaries) || 0);
+          showToast(added > 0 ? ("Queued " + added + " date draft(s) ✓") : "Today's date drafts already queued");
+          await refreshToday(true);
+        } finally {
+          queueDatesBtn.disabled = false;
+        }
+      });
+    }
 
     // Today empty build queue
     const emptyBuildBtn = document.getElementById("empty-build-queue-btn");
@@ -1251,8 +1492,102 @@
           handleQueueResolution("queue.snooze", { queue_id: qid, period: "1w" }, "Snoozed 1 week", true);
         } else if (act === "snooze-1m") {
           handleQueueResolution("queue.snooze", { queue_id: qid, period: "1m" }, "Snoozed 1 month", true);
+        } else if (act === "toggle-inline-tier") {
+          state.inlineTierQueueId = state.inlineTierQueueId === qid ? null : qid;
+          render();
         } else if (act === "more-menu") {
           openMoreMenu(qid);
+        }
+      });
+    });
+
+    // v3 Quick Note forms (on Today cards and Contact cards)
+    appEl.querySelectorAll("[data-quick-note-cid]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const cid = form.getAttribute("data-quick-note-cid");
+        const inp = form.querySelector('input[name="note"]');
+        const btn = form.querySelector('button[type="submit"]');
+        const noteText = inp ? inp.value.trim() : "";
+        if (!noteText) return;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await runActionWithStatus(() => API.call("contact.note", { contact_id: cid, note: noteText }));
+          if (inp) inp.value = "";
+          if (res && res.context_note) {
+            state.today.items.forEach((it) => { if (it.contact_id === cid) it.context_note = res.context_note; });
+            state.contacts.list.forEach((c) => { if (c.contact_id === cid) c.context_note = res.context_note; });
+          }
+          state.openNoteContactId = null;
+          render();
+          showToast("Note saved ✓");
+        } catch (_) {
+          if (btn) btn.disabled = false;
+        }
+      });
+    });
+
+    // v3 Inline Tier & Cadence editor on Today cards
+    appEl.querySelectorAll("[data-inline-tier-form]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const cid = form.getAttribute("data-inline-tier-form");
+        const tierVal = form.querySelector('select[name="tier"]').value;
+        const cadVal = form.querySelector('input[name="cadence"]').value.trim();
+        await runActionWithStatus(() => API.call("contact.update", {
+          contact_id: cid,
+          tier: tierVal,
+          cadence_days_override: cadVal
+        }));
+        state.today.items.forEach((it) => {
+          if (it.contact_id === cid) {
+            it.tier = tierVal;
+            it.cadence_days_override = cadVal;
+            if (cadVal) it.cadence_days = Number(cadVal);
+          }
+        });
+        state.inlineTierQueueId = null;
+        render();
+        showToast("Tier & cadence updated ✓");
+      });
+    });
+
+    // v3 Inline Tier select on Contact cards
+    appEl.querySelectorAll("[data-inline-tier-cid]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const cid = sel.getAttribute("data-inline-tier-cid");
+        const tierVal = sel.value;
+        await runActionWithStatus(() => API.call("contact.update", { contact_id: cid, tier: tierVal }));
+        state.contacts.list.forEach((c) => { if (c.contact_id === cid) c.tier = tierVal; });
+        showToast("Tier updated ✓");
+      });
+    });
+
+    // v3 1-tap Contact Snooze on Contact cards
+    appEl.querySelectorAll("[data-contact-snooze-cid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cid = btn.getAttribute("data-contact-snooze-cid");
+        const period = btn.getAttribute("data-period") || "1w";
+        btn.disabled = true;
+        try {
+          await runActionWithStatus(() => API.call("contact.snooze", { contact_id: cid, period: period }));
+          showToast("Snoozed 1 week ✓");
+          refreshToday(false);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // v3 Toggle Quick Note input on Contact cards
+    appEl.querySelectorAll("[data-toggle-contact-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.getAttribute("data-toggle-contact-note");
+        state.openNoteContactId = state.openNoteContactId === cid ? null : cid;
+        render();
+        if (state.openNoteContactId) {
+          const inp = appEl.querySelector('form[data-quick-note-cid="' + cid + '"] input[name="note"]');
+          if (inp) inp.focus();
         }
       });
     });

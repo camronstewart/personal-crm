@@ -3,8 +3,9 @@
 # 0 MB built-in macOS tools only: /bin/zsh, /usr/bin/sqlite3, /usr/bin/osascript (JXA), /usr/bin/curl
 #
 # Privacy guarantee (Q-03):
-# - Reads ONLY timestamps, handles, call metadata, and Apple Contacts basic fields.
-# - NEVER reads message bodies, attachments, subjects, call names/locations, or contact notes.
+# - Reads timestamps, handles, call metadata, Apple Contacts basic fields, and (v2 bounded)
+#   at most the 5 newest 1:1 iMessage snippets (<=240 chars) per active curated contact.
+# - NEVER reads group chat bodies, attachments, call names/locations, or contact notes.
 # - Copies SQLite DBs (+ -wal/-shm) into a private 0700 temp dir, opens with -readonly and
 #   PRAGMA query_only = ON, and deletes the temp dir on EXIT/INT/TERM.
 
@@ -30,6 +31,21 @@ WHERE c.style = 45
   AND (COALESCE(m.associated_message_type, 0) < 3000 OR COALESCE(m.associated_message_type, 0) >= 4000)
   AND m.date > 0;'
 
+SQL_MESSAGES_CONTEXT_1TO1='SELECT m.ROWID AS rowid, m.guid AS guid, h.id AS handle_id, m.is_from_me AS is_from_me, m.date AS date, m.text AS text,
+       CASE WHEN (m.text IS NULL OR length(trim(m.text)) = 0) THEN hex(m.attributedBody) ELSE NULL END AS attr_hex
+FROM message m
+JOIN handle h ON h.ROWID = m.handle_id
+JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+JOIN chat c ON c.ROWID = cmj.chat_id
+WHERE c.style = 45
+  AND (SELECT COUNT(*) FROM chat_handle_join chj WHERE chj.chat_id = c.ROWID) = 1
+  AND COALESCE(m.item_type, 0) = 0
+  AND (COALESCE(m.associated_message_type, 0) < 2000 OR COALESCE(m.associated_message_type, 0) >= 4000)
+  AND m.date > 0
+  AND ((m.text IS NOT NULL AND length(trim(m.text)) > 0) OR m.attributedBody IS NOT NULL)
+ORDER BY m.date DESC
+LIMIT 5000;'
+
 SQL_AB_RECORDS='SELECT Z_PK, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION, ZBIRTHDAY, ZUNIQUEID, ZLINKID AS ZPERSONLINK
 FROM ZABCDRECORD
 WHERE Z_ENT = 22;'
@@ -45,6 +61,10 @@ WHERE ZADDRESSNORMALIZED IS NOT NULL;'
 SQL_AB_RELATED='SELECT ZOWNER, ZLABEL, ZNAME
 FROM ZABCDRELATEDNAME
 WHERE ZNAME IS NOT NULL;'
+
+SQL_AB_DATES='SELECT ZOWNER, ZLABEL, ZDATE
+FROM ZABCDCUSTOMDATE
+WHERE ZDATE IS NOT NULL;'
 
 # ---------------------------------------------------------------------------
 # CLI argument parsing
@@ -324,14 +344,16 @@ WHERE ZDATE > ${SINCE_APPLE_S};"
 
   rc_msg=0
   query_db_readonly "$CHAT_DB" "Messages chat.db" "$SQL_MESSAGES_1TO1" "$WORKDIR/msgs.json" || rc_msg=$?
+  rc_ctx=0
+  query_db_readonly "$CHAT_DB" "Messages chat.db (context)" "$SQL_MESSAGES_CONTEXT_1TO1" "$WORKDIR/msgs_ctx.json" || rc_ctx=$?
   rc_call=0
   query_db_readonly "$CALL_DB" "CallHistory.storedata" "$SQL_CALLS" "$WORKDIR/calls.json" || rc_call=$?
 
-  if [ "$rc_msg" -eq 2 ] || [ "$rc_call" -eq 2 ]; then
+  if [ "$rc_msg" -eq 2 ] || [ "$rc_ctx" -eq 2 ] || [ "$rc_call" -eq 2 ]; then
     exit_fda_error "$FDA_FAILED_DBS"
   fi
-  if [ "$rc_msg" -ne 0 ] || [ "$rc_call" -ne 0 ]; then
-    append_log "ERROR: SQLite query failed (msg=$rc_msg call=$rc_call)"
+  if [ "$rc_msg" -ne 0 ] || [ "$rc_ctx" -ne 0 ] || [ "$rc_call" -ne 0 ]; then
+    append_log "ERROR: SQLite query failed (msg=$rc_msg ctx=$rc_ctx call=$rc_call)"
     report_error_to_api "SQLITE_ERROR"
     exit 1
   fi
@@ -339,6 +361,10 @@ WHERE ZDATE > ${SINCE_APPLE_S};"
   summary="$(run_jxa process-sync "$CONFIG_PATH" "$HOME" "$WORKDIR/lookup_resp.json" "$WORKDIR/msgs.json" "$WORKDIR/calls.json" "$SINCE_ISO" "$NOW_ISO" "$DRY_RUN" "$WORKDIR/push_req.json" "$WORKDIR/push_curl.cfg")"
   echo "$summary"
   append_log "$summary"
+
+  ctx_summary="$(run_jxa process-context "$CONFIG_PATH" "$HOME" "$WORKDIR/lookup_resp.json" "$WORKDIR/msgs_ctx.json" "$DRY_RUN" "$WORKDIR/ctx_req.json" "$WORKDIR/ctx_curl.cfg")"
+  echo "$ctx_summary"
+  append_log "$ctx_summary"
 
   if [ "$DRY_RUN" = "1" ]; then
     exit 0
@@ -354,7 +380,58 @@ WHERE ZDATE > ${SINCE_APPLE_S};"
   resp_body="$(printf '%s' "$check_out" | cut -f2-)"
   echo "push_touches: $resp_body"
   append_log "push_result=$ok_flag"
-  [ "$ok_flag" = "1" ] && exit 0 || exit 1
+
+  ctx_ok="1"
+  if api_post "$WORKDIR/ctx_req.json" "$WORKDIR/ctx_curl.cfg" "$WORKDIR/ctx_resp.json"; then
+    ctx_check="$(run_jxa check-api-ok "$WORKDIR/ctx_resp.json")"
+    ctx_ok="$(printf '%s' "$ctx_check" | cut -f1)"
+    ctx_resp_body="$(printf '%s' "$ctx_check" | cut -f2-)"
+    echo "push_context: $ctx_resp_body"
+    append_log "push_context_result=$ctx_ok"
+  else
+    ctx_ok="0"
+    append_log "ERROR: sync.push_context HTTP failure"
+  fi
+
+  # v3: Opportunistically extract & push curated birthday/anniversary dates from AddressBook (fill-blank-only)
+  if [ -d "$AB_ROOT" ] && [ -r "$AB_ROOT" ]; then
+    SYNC_AB_LIST="$WORKDIR/sync_ab_dbs.txt"
+    SYNC_AB_MANIFEST="$WORKDIR/sync_ab_manifest.tsv"
+    : > "$SYNC_AB_LIST"
+    : > "$SYNC_AB_MANIFEST"
+    if [ -e "$AB_ROOT/AddressBook-v22.abcddb" ]; then
+      printf '%s\n' "$AB_ROOT/AddressBook-v22.abcddb" >> "$SYNC_AB_LIST"
+    fi
+    if [ -d "$AB_ROOT/Sources" ]; then
+      find "$AB_ROOT/Sources" -maxdepth 3 -name 'AddressBook-v22.abcddb' -print 2>/dev/null >> "$SYNC_AB_LIST" || true
+    fi
+    sab_idx=0
+    while IFS= read -r sab_path; do
+      [ -n "$sab_path" ] || continue
+      sab_copy="$WORKDIR/sync_ab_${sab_idx}.abcddb"
+      if safe_copy_db "$sab_path" "$sab_copy" 2>/dev/null; then
+        sqlite_json_query "$sab_copy" "$SQL_AB_RECORDS" "$WORKDIR/sab_${sab_idx}_rec.json" 2>/dev/null || printf '[]' > "$WORKDIR/sab_${sab_idx}_rec.json"
+        sqlite_json_query "$sab_copy" "$SQL_AB_PHONES" "$WORKDIR/sab_${sab_idx}_ph.json" 2>/dev/null || printf '[]' > "$WORKDIR/sab_${sab_idx}_ph.json"
+        sqlite_json_query "$sab_copy" "$SQL_AB_EMAILS" "$WORKDIR/sab_${sab_idx}_em.json" 2>/dev/null || printf '[]' > "$WORKDIR/sab_${sab_idx}_em.json"
+        sqlite_json_query "$sab_copy" "$SQL_AB_DATES" "$WORKDIR/sab_${sab_idx}_dt.json" 2>/dev/null || printf '[]' > "$WORKDIR/sab_${sab_idx}_dt.json"
+        printf 'ab_%s\t%s\t%s\t%s\t%s\n' "$sab_idx" "$WORKDIR/sab_${sab_idx}_rec.json" "$WORKDIR/sab_${sab_idx}_ph.json" "$WORKDIR/sab_${sab_idx}_em.json" "$WORKDIR/sab_${sab_idx}_dt.json" >> "$SYNC_AB_MANIFEST"
+        sab_idx=$((sab_idx + 1))
+      fi
+    done < "$SYNC_AB_LIST"
+    if [ "$sab_idx" -gt 0 ]; then
+      dates_summary="$(run_jxa process-dates "$CONFIG_PATH" "$HOME" "$WORKDIR/lookup_resp.json" "$SYNC_AB_MANIFEST" "$DRY_RUN" "$WORKDIR/dates_req.json" "$WORKDIR/dates_curl.cfg")"
+      append_log "$dates_summary"
+      if [ "$DRY_RUN" = "0" ] && [ -s "$WORKDIR/dates_req.json" ]; then
+        if api_post "$WORKDIR/dates_req.json" "$WORKDIR/dates_curl.cfg" "$WORKDIR/dates_resp.json"; then
+          d_check="$(run_jxa check-api-ok "$WORKDIR/dates_resp.json")"
+          echo "push_dates: $(printf '%s' "$d_check" | cut -f2-)"
+          append_log "push_dates_result=$(printf '%s' "$d_check" | cut -f1)"
+        fi
+      fi
+    fi
+  fi
+
+  [ "$ok_flag" = "1" ] && [ "$ctx_ok" = "1" ] && exit 0 || exit 1
 fi
 
 # ---------------------------------------------------------------------------
