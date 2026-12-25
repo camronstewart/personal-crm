@@ -1,5 +1,5 @@
 /* Personal CRM App Shell Service Worker — static assets only, never API data */
-const CACHE_NAME = "personal-crm-shell-v4";
+const CACHE_NAME = "personal-crm-shell-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -27,6 +27,31 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Network-first shell files: always try the network so iOS Home Screen PWAs pick up new builds;
+// fall back to the cached copy (ignoring ?v= query strings) only when offline.
+function isNetworkFirst(req, url) {
+  if (req.mode === "navigate") return true;
+  const p = url.pathname;
+  return (
+    p.endsWith("/") ||
+    p.endsWith("/index.html") ||
+    p.endsWith("/app.js") ||
+    p.endsWith("/ui.css") ||
+    p.endsWith("/config.js") ||
+    p.endsWith("/api.js")
+  );
+}
+
+async function offlineFallback(req) {
+  const cache = await caches.open(CACHE_NAME);
+  let hit = await cache.match(req, { ignoreSearch: true });
+  if (!hit) hit = await caches.match(req, { ignoreSearch: true });
+  if (!hit && req.mode === "navigate") {
+    hit = (await cache.match("./index.html")) || (await cache.match("./"));
+  }
+  return hit || Response.error();
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
@@ -34,25 +59,24 @@ self.addEventListener("fetch", (event) => {
   // Never intercept cross-origin requests (Google Apps Script API, Google Identity Services)
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML and config.js so updates land promptly
-  if (req.mode === "navigate" || url.pathname.endsWith("/index.html") || url.pathname.endsWith("/config.js") || url.pathname.endsWith("/app.js")) {
+  if (isNetworkFirst(req, url)) {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) {
+          if (res && res.ok) {
             const copy = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
           }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match("./index.html")))
+        .catch(() => offlineFallback(req))
     );
     return;
   }
 
-  // Stale-while-revalidate for static shell assets
+  // Stale-while-revalidate for other static shell assets (icons, manifest)
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.match(req, { ignoreSearch: true }).then((cached) => {
       const network = fetch(req).then((res) => {
         if (res.ok) {
           const copy = res.clone();
