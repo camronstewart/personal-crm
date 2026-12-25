@@ -201,10 +201,35 @@
     return "Web browser";
   }
 
+  // Normalize a phone for an iOS sms: link. Keeps a literal leading "+" (never "%2B").
+  // 10-digit US numbers become +1XXXXXXXXXX; 11-digit numbers starting with 1 become +1XXXXXXXXXX.
+  function normalizeSmsPhone(phone) {
+    const raw = String(phone || "").trim();
+    if (!raw) return "";
+    const hasPlus = raw.charAt(0) === "+" || raw.indexOf("+") !== -1;
+    const digits = raw.replace(/\D/g, "");
+    if (!digits || digits.length < 7) return "";
+    if (hasPlus) return "+" + digits;
+    if (digits.length === 10) return "+1" + digits;
+    if (digits.length === 11 && digits.charAt(0) === "1") return "+" + digits;
+    if (digits.indexOf("011") === 0 && digits.length >= 11) return "+" + digits.slice(3);
+    return "";
+  }
+
+  function itemSmsPhone(item) {
+    if (!item) return "";
+    return item.phone_e164 || item.phone || item.phone_raw || "";
+  }
+
+  // iOS standard: sms:<clean-phone>&body=<encoded>. No sms:// and no encoded plus.
+  function buildSmsHref(phone, body) {
+    const cleanPhone = normalizeSmsPhone(phone);
+    if (!cleanPhone) return "";
+    return "sms:" + cleanPhone + "&body=" + encodeURIComponent(String(body || ""));
+  }
+
   function buildSmsUrl(phoneE164, draftText) {
-    const cleanPhone = String(phoneE164 || "").replace(/[^d+]/g, "");
-    const body = encodeURIComponent(String(draftText || ""));
-    return "sms:" + cleanPhone + "&body=" + body;
+    return buildSmsHref(phoneE164, draftText);
   }
 
   async function copyToClipboard(text) {
@@ -703,7 +728,7 @@
     const qid = esc(item.queue_id);
     const isOpened = item.status === "opened";
     const isEditing = state.editingQueueId === item.queue_id;
-    const isImessage = item.channel === "iMessage" && Boolean(item.phone_e164);
+    const isImessage = item.channel === "iMessage" && Boolean(itemSmsPhone(item));
 
     let badgeClass = "trigger-badge";
     if (item.trigger_type === "birthday" || item.trigger_type === "birthday_heads_up") badgeClass += " is-birthday";
@@ -762,7 +787,7 @@
           '<button type="button" class="btn btn-outline" data-action="not-sent" data-qid="' + qid + '">Not sent yet</button>' +
         "</div>"
       : (isImessage
-          ? '<button type="button" class="btn btn-primary btn-full" data-action="open-imessage" data-qid="' + qid + '">Open in iMessage</button>'
+          ? '<a class="btn btn-primary btn-full" href="' + esc(buildSmsHref(itemSmsPhone(item), item.draft_text || "")) + '" data-action="open-imessage" data-qid="' + qid + '">Open in iMessage</a>'
           : '<button type="button" class="btn btn-primary btn-full" data-action="open-gmail" data-qid="' + qid + '">Open Gmail draft</button>');
 
     return (
@@ -1056,19 +1081,26 @@
     }
   }
 
-  function handleOpenImessage(qid) {
+  function handleOpenImessage(qid, anchorEl) {
     const item = findTodayItem(qid);
-    if (!item || !item.phone_e164) {
+    const smsUrl = item ? buildSmsHref(itemSmsPhone(item), item.draft_text || "") : "";
+    if (!item || !smsUrl) {
       showToast("No phone number on file for this contact.");
-      return;
+      return false;
     }
-    const smsUrl = buildSmsUrl(item.phone_e164, item.draft_text || "");
-    // Optimistically switch card to opened so when Camron returns from Messages, Mark sent is ready
+    if (anchorEl && anchorEl.tagName === "A") {
+      anchorEl.setAttribute("href", smsUrl);
+    }
+    // Optimistically switch card to opened so when Camron returns from Messages, Mark sent is ready.
+    // Defer the re-render so it cannot cancel the anchor's own sms: navigation.
     item.status = "opened";
-    render();
+    setTimeout(function () { render(); }, 600);
     // Fire queue.opened non-blocking with keepalive so iOS does not lose the user gesture for sms:
     API.call("queue.opened", { queue_id: qid }, { keepalive: true }).catch(() => {});
-    window.location.href = smsUrl;
+    if (!anchorEl || anchorEl.tagName !== "A") {
+      window.location.href = smsUrl;
+    }
+    return true;
   }
 
   async function handleOpenGmailDraft(qid) {
@@ -1676,7 +1708,8 @@
           state.editingQueueId = null;
           render();
         } else if (act === "open-imessage") {
-          handleOpenImessage(qid);
+          const ok = handleOpenImessage(qid, el);
+          if (!ok && el && el.tagName === "A") el.removeAttribute("href");
         } else if (act === "open-gmail") {
           handleOpenGmailDraft(qid);
         } else if (act === "mark-sent") {
@@ -1973,6 +2006,11 @@
         render();
       });
     }
+  }
+
+  if (typeof window !== "undefined") {
+    window.__crmBuildSmsHref = buildSmsHref;
+    window.__crmNormalizeSmsPhone = normalizeSmsPhone;
   }
 
   /* ---------- Boot ---------- */

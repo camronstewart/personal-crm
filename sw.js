@@ -1,5 +1,5 @@
 /* Personal CRM App Shell Service Worker — static assets only, never API data */
-const CACHE_NAME = "personal-crm-shell-v3";
+const CACHE_NAME = "personal-crm-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -35,7 +35,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Network-first for HTML and config.js so updates land promptly
-  if (req.mode === "navigate" || url.pathname.endsWith("/index.html") || url.pathname.endsWith("/config.js")) {
+  if (req.mode === "navigate" || url.pathname.endsWith("/index.html") || url.pathname.endsWith("/config.js") || url.pathname.endsWith("/app.js")) {
     event.respondWith(
       fetch(req)
         .then((res) => {
