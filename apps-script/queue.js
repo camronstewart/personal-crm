@@ -350,6 +350,49 @@ function handleQueueUndo_(ss, actor, req) {
   return { queue_id: q.queue_id, status: prevStatus };
 }
 
+function holidayLabelForQueueItem_(ss, q) {
+  if (!q || q.trigger_type !== 'holiday') return '';
+  var parts = String(q.trigger_key || '').split(':');
+  var holidayKey = parts.length >= 2 ? parts[1] : '';
+  if (!holidayKey) return '';
+  var holidays = readTable_(ss, 'Holidays', 0);
+  for (var i = 0; i < holidays.length; i++) {
+    if (String(holidays[i].holiday_key) === holidayKey) return String(holidays[i].label || holidayKey);
+  }
+  return holidayKey;
+}
+
+function recentContextForContact_(ss, contactId) {
+  // v2 contract: up to 5 newest-first snippets. This repo stores no message bodies,
+  // so return an empty list unless a later private store is added outside source control.
+  if (!ss || !contactId) return [];
+  return [];
+}
+
+function handleQueueResetDraft_(ss, actor, req) {
+  if (!req.queue_id) throw makeError_('VALIDATION', 'queue_id required');
+  var q = findQueueRow_(ss, req.queue_id);
+  if (q.status !== 'pending' && q.status !== 'opened') {
+    throw makeError_('VALIDATION', 'Only open queue items can reset drafts');
+  }
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var contact = null;
+  for (var i = 0; i < contacts.length; i++) {
+    if (contacts[i].contact_id === q.contact_id) { contact = contacts[i]; break; }
+  }
+  if (!contact) throw makeError_('NOT_FOUND', 'Contact not found: ' + q.contact_id);
+
+  var templates = readTable_(ss, 'Templates', 0);
+  var year = Number(String(q.due_date || formatDateMt_(nowDate_())).slice(0, 4));
+  var draft = buildTemplateDraft_(templates, contact, q.trigger_type, q.channel, year, holidayLabelForQueueItem_(ss, q));
+  var nowIso = formatIsoMt_(nowDate_());
+  var qSh = getTab_(ss, 'DraftQueue');
+  qSh.getRange(q._row, 7, 1, 3).setValues([[draft.text, draft.subject, 'template']]);
+  qSh.getRange(q._row, 14).setValue(nowIso);
+  writeAudit_(ss, actor, 'queue.reset_draft', req.request_id || '', 'queue', q.queue_id, { draft_source: q.draft_source }, { draft_source: 'template' }, 'ok');
+  return { queue_id: q.queue_id, draft_text: draft.text, draft_subject: draft.subject, draft_source: 'template' };
+}
+
 function handleTodayGet_(ss) {
   var items = readTable_(ss, 'Calc_Today', 0);
   var summaryRows = readTable_(ss, 'Calc_Summary', 0);
@@ -357,5 +400,30 @@ function handleTodayGet_(ss) {
   for (var i = 0; i < summaryRows.length; i++) {
     summary[String(summaryRows[i].key)] = summaryRows[i].value;
   }
+
+  var qById = {};
+  var qRows = readTable_(ss, 'DraftQueue', 0);
+  for (var q = 0; q < qRows.length; q++) qById[qRows[q].queue_id] = qRows[q];
+
+  var cById = {};
+  var contacts = readTable_(ss, 'Contacts', 0);
+  for (var c = 0; c < contacts.length; c++) cById[contacts[c].contact_id] = contacts[c];
+
+  for (var j = 0; j < items.length; j++) {
+    var item = items[j];
+    var queueRow = qById[item.queue_id];
+    var contact = cById[item.contact_id];
+    if (queueRow) {
+      item.draft_text = queueRow.draft_text || '';
+      item.draft_subject = queueRow.draft_subject || '';
+      item.draft_source = queueRow.draft_source ? String(queueRow.draft_source) : 'template';
+      item.status = queueRow.status || item.status;
+    } else {
+      item.draft_source = 'template';
+    }
+    item.first_name = contact ? String(contact.first_name || '') : '';
+    item.recent_context = recentContextForContact_(ss, item.contact_id);
+  }
+
   return { items: items, summary: summary };
 }
