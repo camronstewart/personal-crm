@@ -1,5 +1,5 @@
 /* Personal CRM App Shell Service Worker — static assets only, never API data */
-const CACHE_NAME = "personal-crm-shell-v5";
+const CACHE_NAME = "personal-crm-shell-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
