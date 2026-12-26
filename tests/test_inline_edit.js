@@ -84,6 +84,16 @@ function check(name, ok, detail) {
 
       const overflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth));
       check(tag + " 0px horizontal overflow", overflow === 0, overflow);
+      const nav = await page.evaluate(() => {
+        const n = document.querySelector(".bottom-nav");
+        const cs = getComputedStyle(n);
+        const btns = Array.from(n.querySelectorAll(".nav-btn")).map((b) => Math.round(b.getBoundingClientRect().height));
+        return { position: cs.position, display: cs.display, bottom: Math.round(window.innerHeight - n.getBoundingClientRect().bottom), minBtn: Math.min(...btns) };
+      });
+      check(tag + " bottom nav is a fixed bottom bar", nav.position === "fixed" && nav.display === "grid" && nav.bottom === 0, nav);
+      check(tag + " bottom nav buttons >= 44px", nav.minBtn >= 44, nav);
+      const modalStyled = await page.evaluate(() => getComputedStyle(document.getElementById("modal-root")).position);
+      check(tag + " modal root styled (fixed)", modalStyled === "fixed", modalStyled);
 
       // Settings
       await page.click('[data-nav="settings"]');
@@ -94,7 +104,7 @@ function check(name, ok, detail) {
         const r = b.getBoundingClientRect();
         return { label: l && l.textContent, h: r.height, w: r.width, text: b.textContent, overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth) };
       });
-      check(tag + " Settings shows Build v4.1", st.label === "Build v4.1", st);
+      check(tag + " Settings shows Build v4.2", st.label === "Build v4.2", st);
       check(tag + " Refresh app button >= 44px", st.h >= 44 && st.text === "Refresh app", st);
       check(tag + " settings 0px overflow", st.overflow === 0, st.overflow);
       check(tag + " 0 console/page errors", errors.length === 0, errors);
@@ -149,13 +159,13 @@ function check(name, ok, detail) {
       await page.close();
     }
 
-    // Service worker: v5 cache installed, old caches purged
+    // Service worker: v6 cache installed, old caches purged
     const page = await browser.newPage();
     await page.goto(base + (base.includes("?") ? "&" : "?") + "demo=1", { waitUntil: "networkidle0" });
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
     await new Promise((r) => setTimeout(r, 800));
     const sw = await page.evaluate(async () => ({ keys: await caches.keys(), controlled: Boolean(navigator.serviceWorker.controller) }));
-    check("sw cache is personal-crm-shell-v5 only", sw.keys.length === 1 && sw.keys[0] === "personal-crm-shell-v5", sw);
+    check("sw cache is personal-crm-shell-v6 only", sw.keys.length === 1 && sw.keys[0] === "personal-crm-shell-v6", sw);
     await page.close();
   } finally {
     await browser.close();

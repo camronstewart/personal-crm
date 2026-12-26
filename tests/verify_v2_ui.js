@@ -361,7 +361,7 @@ async function runViewport(browser, viewport, label) {
     return card && !card.querySelector(".draft-source-badge.is-ai") && !card.querySelector('[data-action="reset-draft"]');
   }, { timeout: 5000 });
 
-  const restoredText = await page.$eval('.queue-card[data-qid="Q-EX-AI"] .draft-text-preview', (el) => el.textContent);
+  const restoredText = await page.$eval('.queue-card[data-qid="Q-EX-AI"] textarea.draft-inline-input', (el) => el.value);
   if (restoredText.indexOf("EXAMPLE warm template draft restored") === -1) {
     throw new Error(label + ": reset did not update draft text in place");
   }

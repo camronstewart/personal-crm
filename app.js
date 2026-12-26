@@ -42,7 +42,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v4.1";
+  const BUILD_VERSION = "v4.2";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
