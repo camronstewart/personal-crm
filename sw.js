@@ -1,11 +1,12 @@
 /* Personal CRM App Shell Service Worker — static assets only, never API data */
-const CACHE_NAME = "personal-crm-shell-v6";
+const CACHE_NAME = "personal-crm-shell-v7";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./ui.css",
   "./config.js",
   "./api.js",
+  "./import-parse.js",
   "./app.js",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
@@ -38,7 +39,8 @@ function isNetworkFirst(req, url) {
     p.endsWith("/app.js") ||
     p.endsWith("/ui.css") ||
     p.endsWith("/config.js") ||
-    p.endsWith("/api.js")
+    p.endsWith("/api.js") ||
+    p.endsWith("/import-parse.js")
   );
 }
 

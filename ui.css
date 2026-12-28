@@ -1584,3 +1584,68 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 #refresh-app-btn { min-height: 44px; }
+
+/* v4.3: Quick import contacts */
+.import-entry-row {
+  display: flex;
+  gap: 8px;
+}
+.import-entry-row .btn {
+  flex: 1;
+}
+.import-paste {
+  min-height: 148px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+.import-file-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.import-file-row input[type="file"] {
+  width: 100%;
+  min-height: 44px;
+  font-size: 15px;
+}
+.import-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.import-preview-row {
+  background: var(--surface-tinted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.import-preview-row.is-dup {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+  background: var(--amber-soft);
+}
+.import-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.import-dup-flag {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--amber);
+  background: var(--surface);
+  border-radius: var(--radius-pill);
+  padding: 4px 8px;
+}
+.import-remove-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.import-count {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}

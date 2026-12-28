@@ -3,7 +3,7 @@
 Private, iPhone-first relationship reminder and 1-tap touch-logging PWA backed by a private Google Sheet and standalone Google Apps Script API.
 
 ## Architecture
-- **Static PWA (GitHub Pages):** Vanilla HTML/CSS/JS (`index.html`, `ui.css`, `api.js`, `app.js`, `config.js`, `sw.js`, `manifest.webmanifest`). No build step, no third-party tracker, and zero personal data in this repository.
+- **Static PWA (GitHub Pages):** Vanilla HTML/CSS/JS (`index.html`, `ui.css`, `api.js`, `import-parse.js`, `app.js`, `config.js`, `sw.js`, `manifest.webmanifest`). No build step, no third-party tracker, and zero personal data in this repository.
 - **Private Backend (`apps-script/`):** Standalone Google Apps Script Web App talking to a private Google Sheet. All API calls use `POST` JSON (`Content-Type: text/plain`) with device sessions or scoped sync keys.
 - **Local Mac Sync (`mac/`):** Read-only timestamp sync for 1:1 iMessage and Call History metadata (zero message bodies are ever read or transmitted).
 

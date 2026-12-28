@@ -908,5 +908,49 @@ test('V3-04: campaign.preview & campaign.queue filter tiers/tags, protect existi
   assert.strictEqual(queuedRows.every(r => r.status === 'pending' && r.draft_source === 'template'), true);
 });
 
+test('V4-01: contacts.import bulk-creates with add defaults, skips duplicates, and is idempotent', () => {
+  const { ctx, ss } = makeV3Ctx('2026-12-24T10:00:00-07:00');
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-200','Alex Rivera','Alex','801-555-0200','+18015550200','','alex.rivera@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+
+  const imported = ctx.dispatchApiRequest_({
+    action: 'contacts.import',
+    session: sess.session,
+    request_id: 'req-import-1',
+    skip_existing: true,
+    contacts: [
+      { name: 'Alex Rivera', email: 'other@example.com' },
+      { name: 'Jordan Lee', phone_raw: '801-555-0201', context_note: 'from ExampleCorp' },
+      { name: 'Casey Morgan', email: 'casey.morgan@example.com' },
+      { name: '' }
+    ]
+  });
+  assert.strictEqual(imported.ok, true);
+  assert.strictEqual(imported.data.created_count, 2);
+  assert.strictEqual(imported.data.skipped_count, 2);
+  assert.strictEqual(imported.data.created[0].contact_id, 'P-201');
+  assert.strictEqual(imported.data.created[0].name, 'Jordan Lee');
+  assert.strictEqual(imported.data.created[0].tier, 'Close Friends & Family');
+  assert.strictEqual(imported.data.created[0].preferred_channel, 'iMessage');
+  assert.strictEqual(imported.data.created[0].context_note, 'from ExampleCorp');
+  assert.strictEqual(imported.data.created[1].name, 'Casey Morgan');
+  assert.strictEqual(imported.data.created[1].preferred_channel, 'Gmail');
+
+  const again = ctx.dispatchApiRequest_({
+    action: 'contacts.import',
+    session: sess.session,
+    request_id: 'req-import-1',
+    contacts: [{ name: 'Should Not Create' }]
+  });
+  assert.strictEqual(again.ok, true);
+  assert.strictEqual(again.dup, true);
+  assert.strictEqual(again.data.created_count, 2);
+  const names = ctx.readTable_(ss, 'Contacts', 0).map(r => r.name).sort();
+  assert.strictEqual(names.join(','), 'Alex Rivera,Casey Morgan,Jordan Lee');
+});
+
 console.log(`
 Total JS tests passed: ${passed}`);

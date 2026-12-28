@@ -249,6 +249,77 @@ function handleContactAdd_(ss, actor, req) {
   return handleContactSave_(ss, actor, addReq);
 }
 
+function normalizeImportNameKey_(name) {
+  return String(name || '').trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+}
+
+function importPhoneKey_(raw) {
+  var e164 = normalizePhoneE164_(raw);
+  if (e164) return e164;
+  var digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (digits.length === 11 && digits.charAt(0) === '1') return '+1' + digits.slice(1);
+  if (digits.length === 10) return '+1' + digits;
+  return digits;
+}
+
+/**
+ * Bulk-create contacts from the PWA import sheet. Reuses handleContactSave_
+ * defaults (tier Close Friends & Family, channel from phone/email). Inner
+ * saves omit request_id so the batch request_id stays the idempotency key.
+ */
+function handleContactsImport_(ss, actor, req) {
+  var items = Array.isArray(req.contacts) ? req.contacts : [];
+  if (items.length === 0) throw makeError_('VALIDATION', 'contacts array is required');
+  if (items.length > 50) throw makeError_('VALIDATION', 'Import is limited to 50 contacts at a time');
+
+  var skipExisting = req.skip_existing !== false && req.skip_existing !== 'false';
+  var defaultTier = req.tier ? normalizeTierInput_(req.tier) : '';
+  var existing = readTable_(ss, 'Contacts', 0).filter(function(c) { return !toBool_(c.archived); });
+  var created = [];
+  var skipped = [];
+
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i] || {};
+    var name = String(item.name || '').trim();
+    if (!name) {
+      skipped.push({ index: i, name: '', reason: 'missing_name' });
+      continue;
+    }
+
+    if (skipExisting) {
+      var nameKey = normalizeImportNameKey_(name);
+      var emailKey = normalizeEmail_(item.email);
+      var phoneKey = importPhoneKey_(item.phone_raw || item.phone || item.phone_e164);
+      var hit = null;
+      for (var j = 0; j < existing.length; j++) {
+        var c = existing[j];
+        if (emailKey && normalizeEmail_(c.email) === emailKey) { hit = c; break; }
+        if (phoneKey && importPhoneKey_(c.phone_e164 || c.phone_raw) === phoneKey) { hit = c; break; }
+        if (nameKey && normalizeImportNameKey_(c.name) === nameKey) { hit = c; break; }
+      }
+      if (hit) {
+        skipped.push({ index: i, name: name, reason: 'duplicate', contact_id: hit.contact_id });
+        continue;
+      }
+    }
+
+    var saveReq = {
+      name: name,
+      phone_raw: item.phone_raw !== undefined ? item.phone_raw : (item.phone || ''),
+      email: item.email || '',
+      context_note: item.context_note !== undefined ? item.context_note : (item.note || ''),
+      tier: item.tier || defaultTier || undefined
+    };
+    var saved = handleContactSave_(ss, actor, saveReq);
+    created.push(saved.contact);
+    existing.push(saved.contact);
+  }
+
+  var res = { created: created, created_count: created.length, skipped: skipped, skipped_count: skipped.length };
+  writeAudit_(ss, actor, 'contacts.import', req.request_id || '', 'contacts', 'import', null, res, 'ok');
+  return res;
+}
+
 function handleContactUpdate_(ss, actor, req) {
   if (!req.contact_id) throw makeError_('VALIDATION', 'contact_id required');
   return handleContactSave_(ss, actor, req);
