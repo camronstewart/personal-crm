@@ -31,5 +31,6 @@ You have two ways to sign in (90-day sliding session per device):
   - Tap **📞 Logged call** or **🤝 Saw in person** for 1-tap touch logging.
   - Tap **Snooze 1w** / **1m** or **⋯** (Copy draft, Edit contact, Dismiss, Mute). You have **10 seconds to Undo** queue actions.
 - **Contacts tab:** Search, filter by tier (`Inner`, `Close`, `Pro`, `Occ`), toggle **Show muted**, add new contacts, edit details/holiday overrides, view **Last talked about** snippets when available, and view each person's last 5 touches.
+  - Tap **Import contacts** to paste several people at once — one name per line. Optional phone, email, or a short note on the same line are picked up. You can also paste vCard text or choose a `.vcf` file shared from iPhone Contacts. Review and edit the preview, then save them in one tap. Likely duplicates of people already in the CRM are flagged.
 - **Log tab:** Quickly log a phone call or in-person catch-up with an optional 1-line note.
 - **Settings tab:** Adjust tier cadences, birthday heads-up days, Calendar matching, trigger Gmail/Calendar sync or queue rebuild, and manage/revoke signed-in devices.

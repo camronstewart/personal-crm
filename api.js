@@ -174,6 +174,44 @@
       }
       return { contact: c };
     }
+    if (action === "contacts.import") {
+      const items = Array.isArray(p.contacts) ? p.contacts : [];
+      const skipExisting = p.skip_existing !== false;
+      const created = [];
+      const skipped = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i] || {};
+        const name = String(item.name || "").trim();
+        if (!name) {
+          skipped.push({ index: i, name: "", reason: "missing_name" });
+          continue;
+        }
+        if (skipExisting) {
+          const nameKey = name.toLowerCase();
+          const emailKey = String(item.email || "").trim().toLowerCase();
+          const phoneKey = String(item.phone_raw || item.phone || item.phone_e164 || "").replace(/\D/g, "");
+          const hit = DEMO_STATE.contacts.find((c) => {
+            if (emailKey && String(c.email || "").toLowerCase() === emailKey) return true;
+            const existingPhone = String(c.phone_e164 || c.phone_raw || "").replace(/\D/g, "");
+            if (phoneKey && existingPhone && (existingPhone === phoneKey || existingPhone.slice(-10) === phoneKey.slice(-10))) return true;
+            return String(c.name || "").toLowerCase() === nameKey;
+          });
+          if (hit) {
+            skipped.push({ index: i, name: name, reason: "duplicate", contact_id: hit.contact_id });
+            continue;
+          }
+        }
+        const added = await demoCall("contact.add", {
+          name: name,
+          phone_raw: item.phone_raw || item.phone || "",
+          email: item.email || "",
+          context_note: item.context_note || item.note || "",
+          tier: item.tier || p.tier || "Close Friends & Family"
+        });
+        created.push(added.contact);
+      }
+      return { created: created, created_count: created.length, skipped: skipped, skipped_count: skipped.length };
+    }
     if (action === "contact.note") {
       const c = DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id);
       if (!c) throw new CrmApiError("NOT_FOUND", "Contact not found");

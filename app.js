@@ -3,6 +3,7 @@
   "use strict";
 
   const API = window.CrmApi;
+  const PARSE = window.CrmImportParse;
   const appEl = document.getElementById("app");
   const toastRoot = document.getElementById("toast-root");
   const modalRoot = document.getElementById("modal-root");
@@ -42,7 +43,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v4.2";
+  const BUILD_VERSION = "v4.3";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -898,6 +899,9 @@
     }
 
     return (
+      '<div class="import-entry-row">' +
+        '<button type="button" class="btn btn-secondary" id="import-contacts-tab-btn">Import contacts</button>' +
+      "</div>" +
       '<div class="search-bar">' +
         '<span class="search-icon">' + svgSearch() + "</span>" +
         '<input type="search" id="contacts-search-input" value="' + esc(state.contacts.q) + '" placeholder="Search name, note, phone, email" aria-label="Search contacts">' +
@@ -1409,6 +1413,230 @@
     );
   }
 
+  /* ---------- Quick import (paste / vCard) ---------- */
+  function importParser() {
+    return PARSE || window.CrmImportParse;
+  }
+
+  function previewRowsFromText(text, existing) {
+    const parser = importParser();
+    if (!parser) return [];
+    return parser.flagDuplicates(parser.parseImportText(text), existing || []);
+  }
+
+  function renderImportPreviewHtml(rows) {
+    if (!rows.length) {
+      return '<p class="field-hint" id="import-preview-empty">Paste one name per line to preview contacts.</p>';
+    }
+    return (
+      '<div class="import-count" id="import-preview-count">' +
+        esc(rows.length + (rows.length === 1 ? " contact" : " contacts") + " ready to review") +
+      "</div>" +
+      '<div class="import-preview-list" id="import-preview-list">' +
+        rows.map((row, idx) => {
+          const dupLabel = row.duplicate
+            ? (row.duplicate_reason === "batch"
+              ? "Duplicate in this list"
+              : ("Possible duplicate · " + (row.duplicate_of || "existing contact")))
+            : "";
+          return (
+            '<article class="import-preview-row' + (row.duplicate ? " is-dup" : "") + '" data-import-idx="' + idx + '">' +
+              '<div class="import-preview-head">' +
+                (dupLabel ? '<span class="import-dup-flag">' + esc(dupLabel) + "</span>" : "<span></span>") +
+                '<button type="button" class="btn-icon import-remove-btn" data-import-remove="' + idx + '" aria-label="Remove ' + esc(row.name) + '">' + svgClose() + "</button>" +
+              "</div>" +
+              '<div class="field"><label for="imp-name-' + idx + '">Name</label><input id="imp-name-' + idx + '" type="text" data-import-field="name" data-import-idx="' + idx + '" value="' + esc(row.name) + '"></div>' +
+              '<div class="form-grid-2">' +
+                '<div class="field"><label for="imp-phone-' + idx + '">Phone</label><input id="imp-phone-' + idx + '" type="tel" inputmode="tel" data-import-field="phone" data-import-idx="' + idx + '" value="' + esc(row.phone) + '"></div>' +
+                '<div class="field"><label for="imp-email-' + idx + '">Email</label><input id="imp-email-' + idx + '" type="email" inputmode="email" spellcheck="false" data-import-field="email" data-import-idx="' + idx + '" value="' + esc(row.email) + '"></div>' +
+              "</div>" +
+              '<div class="field"><label for="imp-note-' + idx + '">Note</label><input id="imp-note-' + idx + '" type="text" data-import-field="note" data-import-idx="' + idx + '" value="' + esc(row.note) + '"></div>' +
+            "</article>"
+          );
+        }).join("") +
+      "</div>"
+    );
+  }
+
+  async function saveImportedContacts(rows, tier, skipDuplicates) {
+    const payloadRows = rows.map((r) => ({
+      name: String(r.name || "").trim(),
+      phone_raw: String(r.phone || "").trim(),
+      email: String(r.email || "").trim(),
+      context_note: String(r.note || "").trim(),
+      tier: tier
+    })).filter((r) => r.name);
+
+    try {
+      return await API.call("contacts.import", {
+        contacts: payloadRows,
+        tier: tier,
+        skip_existing: skipDuplicates
+      });
+    } catch (err) {
+      const msg = String((err && err.message) || "");
+      if (!/unknown action/i.test(msg)) throw err;
+      const created = [];
+      for (let i = 0; i < payloadRows.length; i++) {
+        const saved = await API.call("contact.add", payloadRows[i]);
+        if (saved && saved.contact) created.push(saved.contact);
+      }
+      return { created: created, created_count: created.length, skipped: [], skipped_count: 0 };
+    }
+  }
+
+  async function openImportSheet() {
+    openSheetModal("Import contacts", '<div class="skeleton"></div>');
+    let existing = [];
+    try {
+      const data = await API.call("contacts.list", { include_muted: true }, { readOnly: true });
+      existing = Array.isArray(data.contacts) ? data.contacts : [];
+    } catch (_) {
+      existing = state.contacts.list.slice();
+    }
+
+    let pasteText = "";
+    let rows = [];
+    let skipDuplicates = true;
+    let tier = "Close Friends & Family";
+
+    const html =
+      '<form id="import-contacts-form" class="sheet-actions" novalidate>' +
+        '<div id="import-error" class="error-banner" style="display:none" role="alert"></div>' +
+        '<div class="field">' +
+          '<label for="import-paste">Paste contacts</label>' +
+          '<textarea id="import-paste" class="import-paste" placeholder="One person per line. A name is enough.&#10;EXAMPLE Riley Chen&#10;EXAMPLE Sam Taylor 801-555-0188&#10;EXAMPLE Morgan Blake from ExampleCorp"></textarea>' +
+          '<p class="field-hint">Each line is one contact. Optional phone, email, or a short note such as “from ExampleCorp”. You can also paste vCard text or choose a .vcf file from Contacts.</p>' +
+        "</div>" +
+        '<div class="import-file-row">' +
+          '<label class="btn btn-outline btn-full" for="import-vcf-file">Choose vCard file</label>' +
+          '<input id="import-vcf-file" type="file" accept=".vcf,.vcard,text/vcard,text/x-vcard,text/plain" hidden>' +
+        "</div>" +
+        '<div class="field"><label for="import-tier">Tier for new contacts</label>' +
+          '<select id="import-tier">' +
+            TIERS.map((t) => '<option value="' + esc(t.value) + '"' + (t.value === tier ? " selected" : "") + ">" + esc(t.value) + "</option>").join("") +
+          "</select>" +
+        "</div>" +
+        '<label class="checkbox-label"><input type="checkbox" id="import-skip-dups" checked><span>Skip likely duplicates</span></label>' +
+        '<div id="import-preview">' + renderImportPreviewHtml([]) + "</div>" +
+        '<button type="submit" class="btn btn-primary btn-full" id="import-save-btn" disabled>Save contacts</button>' +
+      "</form>";
+
+    openSheetModal("Import contacts", html, (body) => {
+      const errBox = body.querySelector("#import-error");
+      const pasteEl = body.querySelector("#import-paste");
+      const previewEl = body.querySelector("#import-preview");
+      const saveBtn = body.querySelector("#import-save-btn");
+      const skipEl = body.querySelector("#import-skip-dups");
+      const tierEl = body.querySelector("#import-tier");
+      const fileEl = body.querySelector("#import-vcf-file");
+
+      const showErr = (msg) => {
+        errBox.textContent = msg;
+        errBox.style.display = "block";
+      };
+
+      function syncSaveBtn() {
+        const savable = rows.filter((r) => r.name && !(skipDuplicates && r.duplicate));
+        saveBtn.disabled = savable.length === 0;
+        saveBtn.textContent = savable.length ? ("Save " + savable.length + (savable.length === 1 ? " contact" : " contacts")) : "Save contacts";
+      }
+
+      function refreshPreviewFromRows() {
+        const parser = importParser();
+        rows = parser ? parser.flagDuplicates(rows, existing) : rows;
+        previewEl.innerHTML = renderImportPreviewHtml(rows);
+        bindPreviewEditors();
+        syncSaveBtn();
+      }
+
+      function refreshPreviewFromPaste() {
+        pasteText = pasteEl.value;
+        rows = previewRowsFromText(pasteText, existing);
+        previewEl.innerHTML = renderImportPreviewHtml(rows);
+        bindPreviewEditors();
+        syncSaveBtn();
+      }
+
+      function bindPreviewEditors() {
+        previewEl.querySelectorAll("[data-import-remove]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-import-remove"));
+            rows.splice(idx, 1);
+            refreshPreviewFromRows();
+          });
+        });
+        previewEl.querySelectorAll("[data-import-field]").forEach((input) => {
+          input.addEventListener("change", () => {
+            const idx = Number(input.getAttribute("data-import-idx"));
+            const field = input.getAttribute("data-import-field");
+            if (!rows[idx]) return;
+            rows[idx][field] = input.value.trim();
+            refreshPreviewFromRows();
+          });
+        });
+      }
+
+      pasteEl.addEventListener("input", () => {
+        errBox.style.display = "none";
+        refreshPreviewFromPaste();
+      });
+
+      skipEl.addEventListener("change", () => {
+        skipDuplicates = skipEl.checked;
+        syncSaveBtn();
+      });
+
+      tierEl.addEventListener("change", () => {
+        tier = tierEl.value;
+      });
+
+      fileEl.addEventListener("change", () => {
+        const file = fileEl.files && fileEl.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          pasteEl.value = String(reader.result || "");
+          refreshPreviewFromPaste();
+        };
+        reader.onerror = () => showErr("Could not read that file.");
+        reader.readAsText(file);
+      });
+
+      body.querySelector("#import-contacts-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        errBox.style.display = "none";
+        const savable = rows.filter((r) => String(r.name || "").trim() && !(skipDuplicates && r.duplicate));
+        if (!savable.length) return showErr("Add at least one new contact to save.");
+        for (let i = 0; i < savable.length; i++) {
+          const phoneErr = validatePhoneField(savable[i].phone);
+          if (phoneErr) return showErr(savable[i].name + ": " + phoneErr);
+          const emailErr = validateEmailField(savable[i].email);
+          if (emailErr) return showErr(savable[i].name + ": " + emailErr);
+        }
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving…";
+        try {
+          const res = await runActionWithStatus(() => saveImportedContacts(savable, tier, skipDuplicates));
+          const n = Number((res && res.created_count) || (res && res.created && res.created.length) || savable.length);
+          closeModal();
+          showToast(n === 1 ? "Imported 1 contact" : ("Imported " + n + " contacts"));
+          if (state.tab === "contacts") refreshContacts();
+          else {
+            state.contacts.loaded = false;
+          }
+          refreshToday(false);
+        } catch (err) {
+          saveBtn.disabled = false;
+          syncSaveBtn();
+          showErr(err.message || "Could not import contacts.");
+        }
+      });
+
+      pasteEl.focus();
+    });
+  }
+
   /* ---------- Contact Editor Modal (§9.2, Q-30) ---------- */
   function validatePhoneField(val) {
     const v = String(val || "").trim();
@@ -1839,6 +2067,9 @@
 
     const addContactBtn = document.getElementById("add-contact-btn");
     if (addContactBtn) addContactBtn.addEventListener("click", () => openContactEditor(null));
+
+    const importContactsTabBtn = document.getElementById("import-contacts-tab-btn");
+    if (importContactsTabBtn) importContactsTabBtn.addEventListener("click", () => openImportSheet());
 
     const openCampaignBtn = document.getElementById("open-campaign-btn");
     if (openCampaignBtn) openCampaignBtn.addEventListener("click", () => openCampaignSheet());

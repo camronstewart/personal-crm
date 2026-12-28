@@ -10,7 +10,7 @@ var ROLE_ACTIONS = {
     'auth.devices', 'auth.revoke', 'today.get',
     'queue.opened', 'queue.mark_sent', 'queue.snooze', 'queue.dismiss',
     'queue.edit_draft', 'queue.reset_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
-    'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.add', 'contact.update', 'contact.note', 'contact.snooze', 'contact.mute', 'contact.archive', 'dates.queue_today', 'campaign.preview', 'campaign.queue',
+    'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.add', 'contact.update', 'contact.note', 'contact.snooze', 'contact.mute', 'contact.archive', 'contacts.import', 'dates.queue_today', 'campaign.preview', 'campaign.queue',
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
     'config.get', 'config.set', 'sync.run_google'
   ]
@@ -106,6 +106,7 @@ function executeAction_(ss, auth, action, req) {
     case 'contact.get': return handleContactGet_(ss, req);
     case 'contact.save': return handleContactSave_(ss, auth.actor, req);
     case 'contact.add': return handleContactAdd_(ss, auth.actor, req);
+    case 'contacts.import': return handleContactsImport_(ss, auth.actor, req);
     case 'contact.update': return handleContactUpdate_(ss, auth.actor, req);
     case 'contact.note': return handleContactNote_(ss, auth.actor, req);
     case 'contact.snooze': return handleContactSnooze_(ss, auth.actor, req);
