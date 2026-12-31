@@ -23,6 +23,7 @@ You have two ways to sign in (90-day sliding session per device):
 
 ## 3. Daily 1-tap workflow
 - **Today tab:** Shows birthdays, holidays, and overdue check-ins in priority order.
+  - Filter the queue by tag chips such as **BYU football** or **Church**.
   - If a contact has recent conversation context, tap **Last talked about (N)** to expand up to 5 snippets (collapsed by default).
   - An **AI draft** badge appears when the drafting bot wrote the message; **Edited** appears after you save a manual change.
   - Tap any draft message to edit it inline before sending. **Reset to template** restores the warm template for AI or edited drafts.
@@ -30,7 +31,10 @@ You have two ways to sign in (90-day sliding session per device):
   - For Gmail contacts, tap **Open Gmail draft** to create/update a draft in Gmail Drafts (never sent automatically).
   - Tap **📞 Logged call** or **🤝 Saw in person** for 1-tap touch logging.
   - Tap **Snooze 1w** / **1m** or **⋯** (Copy draft, Edit contact, Dismiss, Mute). You have **10 seconds to Undo** queue actions.
-- **Contacts tab:** Search, filter by tier (`Inner`, `Close`, `Pro`, `Occ`), toggle **Show muted**, add new contacts, edit details/holiday overrides, view **Last talked about** snippets when available, and view each person's last 5 touches.
+- **Contacts tab:** Search, filter by tier (`Inner`, `Close`, `Pro`, `Occ`) or by tag, toggle **Show muted**, add new contacts, edit details/holiday overrides, view **Last talked about** snippets when available, and view each person's last 5 touches.
+  - Open a contact to edit **Things to remember**: spouse name, kids, how you know each other, and what you talk about. Tap tag chips or add a new tag inline.
+  - Use **Add note** for a dated entry such as `12/31: Their son just left on a mission`. Long notes stay collapsed until you tap **Show more**.
+  - **Suggested facts** from a bot stay separate until you tap **Accept** (moves the fact into notes) or **Dismiss**.
   - Tap **Import contacts** to paste several people at once — one name per line. Optional phone, email, or a short note on the same line are picked up. You can also paste vCard text or choose a `.vcf` file shared from iPhone Contacts. Review and edit the preview, then save them in one tap. Likely duplicates of people already in the CRM are flagged.
 - **Log tab:** Quickly log a phone call or in-person catch-up with an optional 1-line note.
 - **Settings tab:** Adjust tier cadences, birthday heads-up days, Calendar matching, trigger Gmail/Calendar sync or queue rebuild, and manage/revoke signed-in devices.

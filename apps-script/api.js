@@ -5,20 +5,22 @@
 var ROLE_ACTIONS = {
   public: ['auth.pair', 'auth.code'],
   sync: ['sync.lookup', 'sync.push_touches', 'sync.push_context', 'sync.push_dates', 'sync.report', 'shortlist.push'],
-  draftbot: ['draft.pull', 'draft.propose', 'draft.queue_dates'],
+  draftbot: ['draft.pull', 'draft.propose', 'draft.queue_dates', 'suggestion.push'],
   camron: [
     'auth.devices', 'auth.revoke', 'today.get',
     'queue.opened', 'queue.mark_sent', 'queue.snooze', 'queue.dismiss',
     'queue.edit_draft', 'queue.reset_draft', 'queue.gmail_draft', 'queue.undo', 'queue.build',
     'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.add', 'contact.update', 'contact.note', 'contact.snooze', 'contact.mute', 'contact.archive', 'contacts.import', 'dates.queue_today', 'campaign.preview', 'campaign.queue',
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
-    'config.get', 'config.set', 'sync.run_google'
+    'config.get', 'config.set', 'sync.run_google',
+    'tags.list', 'suggestion.accept', 'suggestion.dismiss'
   ]
 };
 
 var READ_ONLY_ACTIONS = {
   'auth.devices': true, 'today.get': true, 'contacts.list': true, 'contact.get': true,
-  'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true
+  'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true,
+  'tags.list': true
 };
 
 function jsonResponse_(obj) {
@@ -26,7 +28,7 @@ function jsonResponse_(obj) {
 }
 
 function doGet() {
-  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 3, tz: CRM_TZ } });
+  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 4, tz: CRM_TZ } });
 }
 
 function doPost(e) {
@@ -52,6 +54,7 @@ function dispatchApiRequest_(req) {
     }
 
     var ss = getCrmSpreadsheet_();
+    ensureNotesSchema_(ss);
     var isReadOnly = !!READ_ONLY_ACTIONS[action];
 
     if (isReadOnly) {
@@ -134,6 +137,10 @@ function executeAction_(ss, auth, action, req) {
     case 'draft.pull': return handleDraftPull_(ss);
     case 'draft.propose': return handleDraftPropose_(ss, auth.actor, req);
     case 'draft.queue_dates': return handleDatesQueueToday_(ss, auth.actor, req);
+    case 'tags.list': return handleTagsList_(ss);
+    case 'suggestion.push': return handleSuggestionPush_(ss, auth.actor, req);
+    case 'suggestion.accept': return handleSuggestionAccept_(ss, auth.actor, req);
+    case 'suggestion.dismiss': return handleSuggestionDismiss_(ss, auth.actor, req);
     default: throw makeError_('VALIDATION', 'Unknown action: ' + action);
   }
 }

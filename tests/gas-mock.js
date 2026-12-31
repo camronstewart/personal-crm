@@ -69,7 +69,13 @@ class MockSheet {
     return m;
   }
   getMaxRows() { return Math.max(this.maxRows, this.grid.length); }
+  getMaxColumns() {
+    let m = 0;
+    for (const row of this.grid) if (row && row.length > m) m = row.length;
+    return Math.max(m, 26);
+  }
   insertRowsAfter(pos, count) { this.maxRows = Math.max(this.maxRows, pos + count); }
+  insertColumnsAfter(pos, count) { this.maxCols = Math.max(this.getMaxColumns(), pos + count); }
   setFrozenRows(n) { this.frozenRows = n; }
   getRange(a, b, c, d) {
     if (typeof a === 'string') {

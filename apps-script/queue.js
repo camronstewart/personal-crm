@@ -474,17 +474,26 @@ function handleTodayGet_(ss) {
   }
 
   var contextMap = getRecentContextByContactMap_(ss);
+  ensureNotesSchema_(ss);
+  var pendingMap = pendingSuggestionCountMap_(ss);
   for (var k = 0; k < items.length; k++) {
     items[k].draft_source = draftSourceByQid[String(items[k].queue_id)] || 'template';
     items[k].recent_context = contextMap[String(items[k].contact_id)] || [];
     var c = contactById[String(items[k].contact_id)];
     if (c) {
+      var remember = publicContactRemember_(c);
       items[k].tier = c.tier || '';
       items[k].cadence_days = getCadenceForContact_(c, config);
       items[k].cadence_days_override = c.cadence_days_override || '';
       items[k].birthday = c.birthday || '';
       items[k].anniversary = c.anniversary || '';
       items[k].context_note = c.context_note || items[k].context_note || '';
+      items[k].tags = remember.tags;
+      items[k].spouse_name = remember.spouse_name;
+      items[k].kids = remember.kids;
+      items[k].how_we_know = remember.how_we_know;
+      items[k].spouse_kids = remember.spouse_kids;
+      items[k].pending_suggestions = pendingMap[String(c.contact_id)] || 0;
     }
   }
   var summaryRows = readTable_(ss, 'Calc_Summary', 0);
@@ -493,7 +502,7 @@ function handleTodayGet_(ss) {
     summary[String(summaryRows[i].key)] = summaryRows[i].value;
   }
   var upcomingDates = computeUpcomingDates_(contacts, todayYmd, 14);
-  return { items: items, summary: summary, upcoming_dates: upcomingDates };
+  return { items: items, summary: summary, upcoming_dates: upcomingDates, tags: listCatalogTags_(ss) };
 }
 
 /**
@@ -676,10 +685,10 @@ function evaluateCampaignMatches_(ss, req) {
     if (toBool_(c.archived) || toBool_(c.muted)) continue;
     if (filterByTier && !tierSet[String(c.tier || '')]) continue;
     if (tags.length > 0) {
-      var hay = (String(c.context_note || '') + ' ' + String(c.holiday_override || '') + ' ' + String(c.spouse_kids || '')).toLowerCase();
+      var hay = (String(c.context_note || '') + ' ' + String(c.holiday_override || '') + ' ' + String(c.spouse_kids || '') + ' ' + String(c.tags || '') + ' ' + String(c.how_we_know || '')).toLowerCase();
       var tagHit = false;
       for (var tg = 0; tg < tags.length; tg++) {
-        if (hay.indexOf(tags[tg]) !== -1) { tagHit = true; break; }
+        if (contactHasTag_(c, tags[tg]) || hay.indexOf(tags[tg]) !== -1) { tagHit = true; break; }
       }
       if (!tagHit) continue;
     }

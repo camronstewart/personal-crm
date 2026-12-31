@@ -12,3 +12,4 @@ Private, iPhone-first relationship reminder and 1-tap touch-logging PWA backed b
 - `config.js` holds only `WEB_APP_URL` and `OAUTH_CLIENT_ID`.
 - No automated sending: iMessage links open the native Messages composer (`sms:`) and Gmail links create a draft in Gmail Drafts only.
 - v2 Today cards can show a collapsed **Last talked about** strip from recent conversation snippets, a subtle **AI draft** badge when `draft_source` is `ai_bot`, an **Edited** mark after a manual save, and a **Reset to template** button. Drafts stay draft-and-approve only.
+- Per-contact **Things to remember** (spouse, kids, how you know them, free-text notes), **tags**, dated notes, and pending AI-suggested facts live only in the private Sheet. See `docs/notes-and-tags.md` for the bot write format.

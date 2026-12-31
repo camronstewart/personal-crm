@@ -24,26 +24,29 @@
     { key: "fathers_day", label: "Father's Day" }
   ];
 
+  const DEFAULT_TAGS = ["BYU football", "Church", "College", "Work", "Family", "Neighbor"];
+
   const state = {
     tab: "today", // today | contacts | log | settings
     authError: "",
     authBusy: false,
-    today: { items: [], summary: {}, upcoming_dates: [], loading: false, loaded: false, error: "" },
+    today: { items: [], summary: {}, upcoming_dates: [], tags: [], tag: "", loading: false, loaded: false, error: "" },
     inlineTierQueueId: null,
     openNoteContactId: null,
     editingQueueId: null,
     draftEditText: "",
     draftEditSubject: "",
     expandedContext: {},
+    expandedNotes: {},
     resettingQueueId: null,
-    contacts: { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false },
+    contacts: { list: [], tags: DEFAULT_TAGS.slice(), loading: false, loaded: false, error: "", q: "", tier: "", tag: "", includeMuted: false },
     quickLog: { selected: null, q: "", note: "", busy: false },
     settings: { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false },
     savePill: { status: "idle", text: "", retryFn: null }, // idle | saving | saved | error
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v4.3";
+  const BUILD_VERSION = "v4.4";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -106,6 +109,70 @@
     return raw.filter((row) => row && typeof row === "object").slice(0, 5);
   }
 
+  function normalizeTags(raw) {
+    if (Array.isArray(raw)) {
+      return raw.map((t) => String(t || "").trim()).filter(Boolean);
+    }
+    return String(raw || "").split(",").map((t) => t.trim()).filter(Boolean);
+  }
+
+  function contactMatchesTag(item, tag) {
+    if (!tag) return true;
+    const want = String(tag).toLowerCase();
+    return normalizeTags(item && item.tags).some((t) => t.toLowerCase() === want);
+  }
+
+  function renderTagPills(tags, opts) {
+    const list = normalizeTags(tags);
+    if (list.length === 0) return "";
+    const limit = (opts && opts.limit) || 4;
+    const shown = list.slice(0, limit);
+    const extra = list.length - shown.length;
+    return (
+      '<div class="tag-pill-row">' +
+        shown.map((t) => '<span class="tag-pill">' + esc(t) + "</span>").join("") +
+        (extra > 0 ? '<span class="tag-pill is-more">+' + extra + "</span>" : "") +
+      "</div>"
+    );
+  }
+
+  function renderCollapsedNote(text, key) {
+    const note = String(text || "").trim();
+    if (!note) return "";
+    const long = note.length > 90 || note.indexOf("\n") !== -1;
+    const expanded = Boolean(state.expandedNotes[key]);
+    if (!long) return '<p class="card-context">' + esc(note) + "</p>";
+    return (
+      '<div class="note-collapse">' +
+        '<p class="card-context' + (expanded ? "" : " is-clamped") + '">' + esc(note) + "</p>" +
+        '<button type="button" class="btn-link note-expand-btn" data-action="toggle-note" data-note-key="' + esc(key) + '">' +
+          (expanded ? "Show less" : "Show more") +
+        "</button>" +
+      "</div>"
+    );
+  }
+
+  function renderTagFilterRow(tags, active, attr) {
+    const list = ["", ...(Array.isArray(tags) && tags.length ? tags : DEFAULT_TAGS)];
+    return (
+      '<div class="chip-row" role="group" aria-label="Filter by tag">' +
+        list.map((t) =>
+          '<button type="button" class="chip' + (String(active || "") === String(t) ? " is-active" : "") + '" ' + attr + '="' + esc(t) + '">' +
+            esc(t || "All tags") +
+          "</button>"
+        ).join("") +
+      "</div>"
+    );
+  }
+
+  function suggestionSourceLabel(sug) {
+    const source = String((sug && sug.source) || "suggestion").trim();
+    const date = String((sug && sug.source_date) || "").trim();
+    if (source && date) return "from " + source + " " + date.slice(5).replace("-", "/");
+    if (source) return "from " + source;
+    return "Suggested";
+  }
+
   function denverYmd(dateObj) {
     try {
       return new Intl.DateTimeFormat("en-CA", {
@@ -146,7 +213,8 @@
     API.setTodayCache({
       items: state.today.items,
       summary: state.today.summary || {},
-      upcoming_dates: state.today.upcoming_dates || []
+      upcoming_dates: state.today.upcoming_dates || [],
+      tags: state.today.tags || []
     });
   }
 
@@ -373,8 +441,8 @@
 
   /* ---------- Auth Gate (Q-21, Q-22, Q-23) ---------- */
   API.setAuthInvalidHandler((msg) => {
-    state.today = { items: [], summary: {}, loading: false, loaded: false, error: "" };
-    state.contacts = { list: [], loading: false, loaded: false, error: "", q: "", tier: "", includeMuted: false };
+    state.today = { items: [], summary: {}, upcoming_dates: [], tags: [], tag: "", loading: false, loaded: false, error: "" };
+    state.contacts = { list: [], tags: DEFAULT_TAGS.slice(), loading: false, loaded: false, error: "", q: "", tier: "", tag: "", includeMuted: false };
     state.settings = { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false };
     state.authError = msg || "Your session expired. Please sign in again.";
     closeModal();
@@ -504,6 +572,7 @@
       state.today.items = todayItemsFromPayload(cached.data);
       state.today.summary = cached.data.summary || {};
       state.today.upcoming_dates = Array.isArray(cached.data.upcoming_dates) ? cached.data.upcoming_dates : [];
+      state.today.tags = Array.isArray(cached.data.tags) ? cached.data.tags : state.today.tags;
       state.today.loaded = true;
     }
     render();
@@ -521,6 +590,7 @@
       state.today.items = todayItemsFromPayload(data);
       state.today.summary = data.summary || {};
       state.today.upcoming_dates = Array.isArray(data.upcoming_dates) ? data.upcoming_dates : [];
+      if (Array.isArray(data.tags) && data.tags.length) state.today.tags = data.tags;
       state.today.loaded = true;
       state.today.loading = false;
       API.setTodayCache(data);
@@ -540,9 +610,11 @@
       const data = await API.call("contacts.list", {
         q: state.contacts.q || undefined,
         tier: state.contacts.tier || undefined,
+        tag: state.contacts.tag || undefined,
         include_muted: state.contacts.includeMuted
       }, { readOnly: true });
       state.contacts.list = Array.isArray(data.contacts) ? data.contacts : [];
+      if (Array.isArray(data.tags) && data.tags.length) state.contacts.tags = data.tags;
       state.contacts.loaded = true;
       state.contacts.loading = false;
       render();
@@ -738,7 +810,13 @@
       );
     }
 
-    return html + state.today.items.map(renderQueueCard).join("");
+    const tag = state.today.tag || "";
+    const visible = tag ? state.today.items.filter((it) => contactMatchesTag(it, tag)) : state.today.items;
+    const filter = renderTagFilterRow(state.today.tags.length ? state.today.tags : state.contacts.tags, tag, "data-today-tag");
+    if (visible.length === 0) {
+      return html + filter + '<div class="empty-state"><h2>No one with that tag today</h2><p>Clear the tag filter to see the rest of the queue.</p></div>';
+    }
+    return html + filter + visible.map(renderQueueCard).join("");
   }
 
   function renderQueueCard(item) {
@@ -820,9 +898,15 @@
               '<button type="submit" class="quick-note-btn">Save</button>' +
             "</form>"
           : "") +
-        (item.context_note ? '<p class="card-context">' + esc(item.context_note) + "</p>" : "") +
+        renderTagPills(item.tags, { limit: 3 }) +
+        (Number(item.pending_suggestions) > 0
+          ? '<button type="button" class="suggestion-chip" data-open-contact="' + esc(item.contact_id) + '">' +
+              esc(item.pending_suggestions + (Number(item.pending_suggestions) === 1 ? " suggested fact" : " suggested facts")) +
+            "</button>"
+          : "") +
+        renderCollapsedNote(item.context_note, "today:" + String(item.queue_id || item.contact_id)) +
         '<form class="quick-note-row" data-quick-note-cid="' + esc(item.contact_id) + '">' +
-          '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Quick note (saved for AI drafts)…" aria-label="Quick note for ' + esc(item.name) + '">' +
+          '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Add note (saved for AI drafts)…" aria-label="Add note for ' + esc(item.name) + '">' +
           '<button type="submit" class="quick-note-btn">Save</button>' +
         "</form>" +
         renderRecentContextStrip(item.recent_context, { key: contextKey, firstName: firstNameOf(item) }) +
@@ -869,6 +953,7 @@
               c.anniversary ? ("💍 " + c.anniversary) : ""
             ].filter(Boolean).join(" · ");
             const noteOpen = state.openNoteContactId === c.contact_id;
+            const familyBits = [c.spouse_name, c.kids].filter(Boolean).join(" · ");
             return (
               '<article class="contact-card-v3" data-cid="' + esc(c.contact_id) + '">' +
                 '<div class="contact-card-top">' +
@@ -878,7 +963,14 @@
                   "</button>" +
                   '<div class="contact-row-status tabular' + (c.overdue && !c.muted ? " is-overdue" : "") + '">' + esc(statusText) + "</div>" +
                 "</div>" +
-                (c.context_note ? '<p class="card-context" style="margin:0">' + esc(c.context_note) + "</p>" : "") +
+                renderTagPills(c.tags, { limit: 3 }) +
+                (familyBits ? '<p class="card-family">' + esc(familyBits) + "</p>" : "") +
+                (Number(c.pending_suggestions) > 0
+                  ? '<button type="button" class="suggestion-chip" data-open-contact="' + esc(c.contact_id) + '">' +
+                      esc(c.pending_suggestions + (Number(c.pending_suggestions) === 1 ? " suggested fact" : " suggested facts")) +
+                    "</button>"
+                  : "") +
+                renderCollapsedNote(c.context_note, "contact:" + String(c.contact_id)) +
                 '<div class="contact-card-controls">' +
                   '<select class="contact-tier-select" data-inline-tier-cid="' + esc(c.contact_id) + '" aria-label="Tier for ' + esc(c.name) + '">' +
                     TIERS.map((t) => '<option value="' + esc(t.value) + '"' + (c.tier === t.value ? " selected" : "") + ">" + esc(t.value) + "</option>").join("") +
@@ -911,6 +1003,7 @@
           '<button type="button" class="chip' + (state.contacts.tier === t.value ? " is-active" : "") + '" data-tier="' + esc(t.value) + '">' + esc(t.short) + "</button>"
         ).join("") +
       "</div>" +
+      renderTagFilterRow(state.contacts.tags, state.contacts.tag, "data-contact-tag") +
       '<div class="toggle-row">' +
         '<label class="checkbox-label">' +
           '<input type="checkbox" id="show-muted-checkbox"' + (state.contacts.includeMuted ? " checked" : "") + ">" +
@@ -1678,12 +1771,19 @@
       birthday: "",
       anniversary: "",
       spouse_kids: "",
+      spouse_name: "",
+      kids: "",
+      how_we_know: "",
+      tags: [],
       context_note: "",
       holiday_override: "",
       muted: false
     };
     let recentTouches = [];
     let recentContext = [];
+    let notes = [];
+    let suggestions = [];
+    let catalogTags = (state.contacts.tags && state.contacts.tags.length) ? state.contacts.tags.slice() : DEFAULT_TAGS.slice();
 
     if (contactId) {
       openSheetModal("Loading contact…", '<div class="skeleton"></div>');
@@ -1694,12 +1794,19 @@
         recentContext = normalizeRecentContext(
           (contact && contact.recent_context) || (res && res.recent_context)
         );
+        notes = Array.isArray(res && res.notes) ? res.notes : [];
+        suggestions = Array.isArray(res && res.suggestions) ? res.suggestions : [];
+        if (Array.isArray(res && res.tags) && res.tags.length) catalogTags = res.tags;
       } catch (err) {
         closeModal();
         showToast(err.message || "Could not load contact.");
         return;
       }
     }
+
+    const selectedTags = normalizeTags(contact.tags);
+    const spouseValue = String(contact.spouse_name || (!contact.kids ? contact.spouse_kids : "") || "");
+    const rememberLong = String(contact.context_note || "").length > 140 || notes.length > 3;
 
     const rawOv = String(contact.holiday_override || "").trim();
     let holMode = "DEFAULT";
@@ -1739,8 +1846,61 @@
           '<div class="field"><label for="ce-birthday">Birthday</label><input id="ce-birthday" type="text" placeholder="MM-DD or YYYY-MM-DD" value="' + esc(contact.birthday) + '"></div>' +
           '<div class="field"><label for="ce-anniversary">Anniversary</label><input id="ce-anniversary" type="text" placeholder="MM-DD or YYYY-MM-DD" value="' + esc(contact.anniversary || "") + '"></div>' +
         "</div>" +
-        '<div class="field"><label for="ce-spouse">Spouse / kids</label><input id="ce-spouse" type="text" value="' + esc(contact.spouse_kids) + '"></div>' +
-        '<div class="field"><label for="ce-note">Context note</label><textarea id="ce-note" placeholder="How you know them, interests, recent life updates…">' + esc(contact.context_note) + "</textarea></div>" +
+        '<details class="remember-block"' + (rememberLong ? "" : " open") + '>' +
+          '<summary>Things to remember</summary>' +
+          '<div class="remember-body">' +
+            '<div class="field"><label for="ce-spouse-name">Spouse name</label><input id="ce-spouse-name" type="text" value="' + esc(spouseValue) + '" placeholder="e.g. Sarah"></div>' +
+            '<div class="field"><label for="ce-kids">Kids (names, ages or birthdays)</label><input id="ce-kids" type="text" value="' + esc(contact.kids || "") + '" placeholder="e.g. Emma 8, Liam 5"></div>' +
+            '<div class="field"><label for="ce-how">How we know each other</label><input id="ce-how" type="text" value="' + esc(contact.how_we_know || "") + '" placeholder="Church ward, college, work…"></div>' +
+            '<div class="field"><label for="ce-note">What we talk about / ask next time</label><textarea id="ce-note" placeholder="Interests, recent life updates, questions to ask…">' + esc(contact.context_note) + "</textarea></div>" +
+          "</div>" +
+        "</details>" +
+        '<div class="field">' +
+          "<label>Tags</label>" +
+          '<div class="chip-row" id="ce-tag-row" role="group" aria-label="Contact tags">' +
+            catalogTags.map((t) =>
+              '<button type="button" class="chip' + (selectedTags.some((s) => s.toLowerCase() === String(t).toLowerCase()) ? " is-active" : "") + '" data-ce-tag="' + esc(t) + '">' + esc(t) + "</button>"
+            ).join("") +
+          "</div>" +
+          '<div class="quick-note-row">' +
+            '<input type="text" class="quick-note-input" id="ce-new-tag" maxlength="40" placeholder="Add a tag…" aria-label="Add a new tag">' +
+            '<button type="button" class="quick-note-btn" id="ce-add-tag-btn">Add</button>' +
+          "</div>" +
+        "</div>" +
+        (contactId
+          ? '<div class="field">' +
+              "<label>Add note</label>" +
+              '<div class="quick-note-row" id="ce-add-note-row">' +
+                '<input type="text" class="quick-note-input" id="ce-add-note" maxlength="300" placeholder="e.g. Their son just left on a mission" aria-label="Add a dated note">' +
+                '<button type="button" class="quick-note-btn" id="ce-add-note-btn">Save</button>' +
+              "</div>" +
+              (notes.length
+                ? '<details class="notes-log"' + (notes.length > 3 ? "" : " open") + ">" +
+                    "<summary>Dated notes (" + notes.length + ")</summary>" +
+                    '<div class="notes-log-list">' +
+                      notes.map((n) =>
+                        '<div class="notes-log-item"><span class="tabular">' + esc(String(n.noted_on || "").slice(5).replace("-", "/")) + "</span><span>" + esc(n.note_text) + "</span></div>"
+                      ).join("") +
+                    "</div>" +
+                  "</details>"
+                : '<p class="field-hint" style="margin:6px 0 0">No dated notes yet.</p>') +
+            "</div>"
+          : "") +
+        (contactId && suggestions.length
+          ? '<div class="suggestions-block">' +
+              "<label>Suggested facts</label>" +
+              suggestions.map((s) =>
+                '<div class="suggestion-card" data-suggestion-id="' + esc(s.suggestion_id) + '">' +
+                  '<p class="suggestion-text">' + esc(s.fact_text) + "</p>" +
+                  '<p class="suggestion-source">' + esc(suggestionSourceLabel(s)) + "</p>" +
+                  '<div class="suggestion-actions">' +
+                    '<button type="button" class="btn btn-primary" data-accept-suggestion="' + esc(s.suggestion_id) + '">Accept</button>' +
+                    '<button type="button" class="btn btn-outline" data-dismiss-suggestion="' + esc(s.suggestion_id) + '">Dismiss</button>' +
+                  "</div>" +
+                "</div>"
+              ).join("") +
+            "</div>"
+          : "") +
         (contactId
           ? renderRecentContextStrip(recentContext, {
               key: "contact:" + String(contactId),
@@ -1795,6 +1955,117 @@
           toggleRecentContext(contextToggle);
         });
       }
+
+      function syncTagButtons() {
+        body.querySelectorAll("[data-ce-tag]").forEach((btn) => {
+          const name = btn.getAttribute("data-ce-tag") || "";
+          const on = selectedTags.some((s) => s.toLowerCase() === name.toLowerCase());
+          btn.classList.toggle("is-active", on);
+        });
+      }
+      body.querySelectorAll("[data-ce-tag]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const name = btn.getAttribute("data-ce-tag") || "";
+          const idx = selectedTags.findIndex((s) => s.toLowerCase() === name.toLowerCase());
+          if (idx >= 0) selectedTags.splice(idx, 1);
+          else selectedTags.push(name);
+          syncTagButtons();
+        });
+      });
+      const addTagBtn = body.querySelector("#ce-add-tag-btn");
+      const newTagInput = body.querySelector("#ce-new-tag");
+      function addInlineTag() {
+        const name = newTagInput ? newTagInput.value.trim() : "";
+        if (!name) return;
+        if (!selectedTags.some((s) => s.toLowerCase() === name.toLowerCase())) selectedTags.push(name);
+        if (!catalogTags.some((s) => String(s).toLowerCase() === name.toLowerCase())) {
+          catalogTags.push(name);
+          const row = body.querySelector("#ce-tag-row");
+          if (row) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "chip is-active";
+            chip.setAttribute("data-ce-tag", name);
+            chip.textContent = name;
+            chip.addEventListener("click", () => {
+              const idx = selectedTags.findIndex((s) => s.toLowerCase() === name.toLowerCase());
+              if (idx >= 0) selectedTags.splice(idx, 1);
+              else selectedTags.push(name);
+              syncTagButtons();
+            });
+            row.appendChild(chip);
+          }
+        }
+        if (newTagInput) newTagInput.value = "";
+        syncTagButtons();
+      }
+      if (addTagBtn) addTagBtn.addEventListener("click", addInlineTag);
+      if (newTagInput) {
+        newTagInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            addInlineTag();
+          }
+        });
+      }
+
+      const addNoteBtn = body.querySelector("#ce-add-note-btn");
+      const addNoteInput = body.querySelector("#ce-add-note");
+      async function saveEditorNote() {
+        const noteText = addNoteInput ? addNoteInput.value.trim() : "";
+        if (!noteText || !contactId) return;
+        try {
+          await runActionWithStatus(() => API.call("contact.note", { contact_id: contactId, note: noteText }));
+          showToast("Note saved ✓");
+          openContactEditor(contactId);
+          refreshToday(false);
+          if (state.tab === "contacts") refreshContacts();
+        } catch (err) {
+          showErr(err.message || "Could not save note.");
+        }
+      }
+      if (addNoteBtn && contactId) addNoteBtn.addEventListener("click", saveEditorNote);
+      if (addNoteInput && contactId) {
+        addNoteInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            saveEditorNote();
+          }
+        });
+      }
+
+      body.querySelectorAll("[data-accept-suggestion]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.getAttribute("data-accept-suggestion");
+          btn.disabled = true;
+          try {
+            await runActionWithStatus(() => API.call("suggestion.accept", { suggestion_id: sid }));
+            showToast("Suggestion added to notes");
+            openContactEditor(contactId);
+            refreshToday(false);
+            if (state.tab === "contacts") refreshContacts();
+          } catch (err) {
+            btn.disabled = false;
+            showErr(err.message || "Could not accept suggestion.");
+          }
+        });
+      });
+      body.querySelectorAll("[data-dismiss-suggestion]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.getAttribute("data-dismiss-suggestion");
+          btn.disabled = true;
+          try {
+            await runActionWithStatus(() => API.call("suggestion.dismiss", { suggestion_id: sid }));
+            showToast("Suggestion dismissed");
+            openContactEditor(contactId);
+            refreshToday(false);
+            if (state.tab === "contacts") refreshContacts();
+          } catch (err) {
+            btn.disabled = false;
+            showErr(err.message || "Could not dismiss suggestion.");
+          }
+        });
+      });
 
       const form = body.querySelector("#contact-editor-form");
       const errBox = body.querySelector("#ce-error");
@@ -1854,7 +2125,10 @@
           cadence_days_override: body.querySelector("#ce-cadence").value.trim(),
           birthday: bday,
           anniversary: anniv,
-          spouse_kids: body.querySelector("#ce-spouse").value.trim(),
+          spouse_name: body.querySelector("#ce-spouse-name").value.trim(),
+          kids: body.querySelector("#ce-kids").value.trim(),
+          how_we_know: body.querySelector("#ce-how").value.trim(),
+          tags: selectedTags.slice(),
           context_note: body.querySelector("#ce-note").value.trim(),
           holiday_override: holidayOverride,
           muted: body.querySelector("#ce-muted").checked
@@ -2114,6 +2388,10 @@
 
         if (act === "toggle-context") {
           toggleRecentContext(el);
+        } else if (act === "toggle-note") {
+          const key = el.getAttribute("data-note-key") || "";
+          state.expandedNotes[key] = !state.expandedNotes[key];
+          render();
         } else if (act === "reset-draft") {
           await handleResetDraft(qid);
         } else if (act === "open-imessage") {
@@ -2251,6 +2529,18 @@
       chip.addEventListener("click", () => {
         state.contacts.tier = chip.getAttribute("data-tier") || "";
         refreshContacts();
+      });
+    });
+    appEl.querySelectorAll("[data-contact-tag]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.contacts.tag = chip.getAttribute("data-contact-tag") || "";
+        refreshContacts();
+      });
+    });
+    appEl.querySelectorAll("[data-today-tag]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.today.tag = chip.getAttribute("data-today-tag") || "";
+        render();
       });
     });
     const mutedBox = document.getElementById("show-muted-checkbox");

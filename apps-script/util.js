@@ -7,7 +7,7 @@ var CRM_TZ = 'America/Denver';
 
 var CRM_TABS = {
   Today: ['queue_id','contact_id','name','badge','days_overdue','channel','draft_text','logged_call','saw_in_person','mark_sent','snooze_1w','mute'],
-  Contacts: ['contact_id','name','first_name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','preferred_channel','tier','cadence_days_override','birthday','spouse_kids','context_note','holiday_override','muted','snoozed_until','last_touched_at','last_touched_channel','last_touched_source','apple_contact_id','archived','created_at','updated_at','anniversary'],
+  Contacts: ['contact_id','name','first_name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','preferred_channel','tier','cadence_days_override','birthday','spouse_kids','context_note','holiday_override','muted','snoozed_until','last_touched_at','last_touched_channel','last_touched_source','apple_contact_id','archived','created_at','updated_at','anniversary','tags','spouse_name','kids','how_we_know'],
   TouchLog: ['touch_id','contact_id','touched_at','channel','direction','source','note','dedupe_key','logged_at'],
   DraftQueue: ['queue_id','contact_id','trigger_type','trigger_key','due_date','channel','draft_text','draft_subject','draft_source','gmail_draft_id','status','snoozed_until','created_at','updated_at','closed_reason'],
   Shortlist_Review: ['keep','suggested_tier','name','phone_raw','phone_e164','alt_phones_e164','email','alt_emails','birthday','spouse_kids','last_interaction','interactions_12m','score','score_reason','mothers_day','fathers_day','review_note','apple_contact_id','source','imported_at','committed_contact_id'],
@@ -18,8 +18,15 @@ var CRM_TABS = {
   Calc_Summary: ['key','value'],
   Access: ['principal','kind','level','allowed_actions','key_hint','approved_by','approved_at','revoked_at'],
   Audit: ['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result'],
-  RecentContext: ['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at']
+  RecentContext: ['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at'],
+  ContactNotes: ['note_id','contact_id','noted_on','note_text','created_at'],
+  NoteSuggestions: ['suggestion_id','contact_id','fact_text','field_hint','source','source_date','status','created_at','resolved_at'],
+  TagCatalog: ['tag_name','created_at']
 };
+
+var DEFAULT_CONTACT_TAGS = ['BYU football', 'Church', 'College', 'Work', 'Family', 'Neighbor'];
+var VALID_SUGGESTION_HINTS = ['spouse_name', 'kids', 'how_we_know', 'notes', 'tags', ''];
+var VALID_SUGGESTION_STATUS = ['pending', 'accepted', 'dismissed'];
 
 var VALID_TIERS = ['Inner Circle', 'Close Friends & Family', 'Professional Network', 'Occasional'];
 var VALID_PREF_CHANNELS = ['iMessage', 'Gmail'];
@@ -129,6 +136,8 @@ function genTouchId_() { return 'T-' + randomBase36_(8); }
 function genQueueId_() { return 'Q-' + randomBase36_(8); }
 function genAuditId_() { return 'A-' + randomBase36_(6); }
 function genContextId_() { return 'C-' + randomBase36_(8); }
+function genNoteId_() { return 'N-' + randomBase36_(8); }
+function genSuggestionId_() { return 'S-' + randomBase36_(8); }
 
 function sha256Hex_(input) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input), Utilities.Charset.UTF_8);
