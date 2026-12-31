@@ -33,7 +33,10 @@
         email: "alex@example.com", alt_emails: "", preferred_channel: "iMessage",
         tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
         birthday: "1990-12-24", anniversary: "2018-12-28",
-        spouse_kids: "Sam", context_note: "College roommate · loves hiking",
+        spouse_kids: "Sam and Riley (8)", spouse_name: "Sam", kids: "Riley (8)",
+        how_we_know: "College roommate", tags: ["College", "BYU football"],
+        context_note: "College roommate · loves hiking",
+        pending_suggestions: 1,
         holiday_override: "", muted: false, snoozed_until: "",
         last_touched_at: "2026-11-10T10:00:00-07:00", last_touched_channel: "imessage",
         days_since: 44, overdue: true
@@ -44,7 +47,9 @@
         email: "jordan@example.com", alt_emails: "", preferred_channel: "Gmail",
         tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
         birthday: "01-03", anniversary: "",
-        spouse_kids: "", context_note: "Work mentor · startup advisor",
+        spouse_kids: "", spouse_name: "", kids: "", how_we_know: "Work mentor",
+        tags: ["Work"], context_note: "Work mentor · startup advisor",
+        pending_suggestions: 0,
         holiday_override: "", muted: false, snoozed_until: "",
         last_touched_at: "2026-10-01T10:00:00-07:00", last_touched_channel: "gmail",
         days_since: 84, overdue: true
@@ -55,7 +60,9 @@
         email: "casey@example.com", alt_emails: "", preferred_channel: "iMessage",
         tier: "Professional Network", cadence_days: 120, cadence_days_override: "",
         birthday: "05-14", anniversary: "01-06",
-        spouse_kids: "", context_note: "Work peer · church friend",
+        spouse_kids: "Morgan", spouse_name: "Morgan", kids: "", how_we_know: "Church ward",
+        tags: ["Church", "Work"], context_note: "Work peer · church friend",
+        pending_suggestions: 0,
         holiday_override: "", muted: false, snoozed_until: "",
         last_touched_at: "2026-12-10T10:00:00-07:00", last_touched_channel: "imessage",
         days_since: 14, overdue: false
@@ -70,6 +77,9 @@
         draft_subject: "", status: "pending", draft_source: "template",
         last_touched_at: "2026-11-10T10:00:00-07:00",
         context_note: "College roommate · loves hiking",
+        tags: ["College", "BYU football"], spouse_name: "Sam", kids: "Riley (8)",
+        how_we_know: "College roommate", spouse_kids: "Sam and Riley (8)",
+        pending_suggestions: 1,
         tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
         birthday: "1990-12-24", anniversary: "2018-12-28", recent_context: []
       },
@@ -81,6 +91,8 @@
         draft_subject: "Checking in", status: "pending", draft_source: "template",
         last_touched_at: "2026-10-01T10:00:00-07:00",
         context_note: "Work mentor · startup advisor",
+        tags: ["Work"], spouse_name: "", kids: "", how_we_know: "Work mentor",
+        spouse_kids: "", pending_suggestions: 0,
         tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
         birthday: "01-03", anniversary: "", recent_context: []
       }
@@ -91,6 +103,17 @@
       { contact_id: "P-002", person_id: "P-002", display_name: "EXAMPLE Jordan Lee", first_name: "Jordan", kind: "birthday", date_mmdd: "01-03", date_ymd: "2027-01-03", days_until: 10 },
       { contact_id: "P-003", person_id: "P-003", display_name: "EXAMPLE Casey Morgan", first_name: "Casey", kind: "anniversary", date_mmdd: "01-06", date_ymd: "2027-01-06", days_until: 13 }
     ],
+    notes: {
+      "P-001": [
+        { note_id: "N-demo1", contact_id: "P-001", noted_on: "2026-12-20", note_text: "Asked about Riley starting soccer", created_at: "2026-12-20T10:00:00-07:00" }
+      ]
+    },
+    suggestions: {
+      "P-001": [
+        { suggestion_id: "S-demo1", contact_id: "P-001", fact_text: "Sam started a new job downtown", field_hint: "notes", source: "iMessage", source_date: "2026-12-18", status: "pending", created_at: "2026-12-18T18:00:00-07:00" }
+      ]
+    },
+    tags: ["BYU football", "Church", "College", "Work", "Family", "Neighbor"],
     config: {
       cadence_inner_circle: "30", cadence_close: "75", cadence_professional: "120",
       birthday_headsup_days: "2", calendar_match_enabled: "TRUE",
@@ -110,23 +133,38 @@
           mac_sync_stale: false,
           next_holiday: "Christmas (2026-12-25)"
         },
-        upcoming_dates: DEMO_STATE.upcoming_dates.slice()
+        upcoming_dates: DEMO_STATE.upcoming_dates.slice(),
+        tags: DEMO_STATE.tags.slice()
       };
     }
     if (action === "contacts.list") {
       let list = DEMO_STATE.contacts.slice();
       if (!p.include_muted) list = list.filter((c) => !c.muted);
       if (p.tier) list = list.filter((c) => c.tier === p.tier);
+      if (p.tag) {
+        const tag = String(p.tag).toLowerCase();
+        list = list.filter((c) => (c.tags || []).some((t) => String(t).toLowerCase() === tag));
+      }
       if (p.q) {
         const q = String(p.q).toLowerCase();
-        list = list.filter((c) => (c.name + " " + c.context_note + " " + c.email + " " + c.phone_e164).toLowerCase().includes(q));
+        list = list.filter((c) => (c.name + " " + c.context_note + " " + c.email + " " + c.phone_e164 + " " + (c.tags || []).join(" ") + " " + (c.spouse_name || "") + " " + (c.kids || "") + " " + (c.how_we_know || "")).toLowerCase().includes(q));
       }
-      return { contacts: list, count: list.length };
+      return { contacts: list, count: list.length, tags: DEMO_STATE.tags.slice() };
     }
     if (action === "contact.get") {
       const c = DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id);
       if (!c) throw new CrmApiError("NOT_FOUND", "Contact not found");
-      return { contact: Object.assign({}, c), recent_touches: [], recent_context: [] };
+      return {
+        contact: Object.assign({}, c),
+        recent_touches: [],
+        recent_context: [],
+        notes: (DEMO_STATE.notes[c.contact_id] || []).slice(),
+        suggestions: (DEMO_STATE.suggestions[c.contact_id] || []).slice(),
+        tags: DEMO_STATE.tags.slice()
+      };
+    }
+    if (action === "tags.list") {
+      return { tags: DEMO_STATE.tags.slice() };
     }
     if (action === "contact.save" || action === "contact.add" || action === "contact.update") {
       let c = p.contact_id ? DEMO_STATE.contacts.find((x) => x.contact_id === p.contact_id) : null;
@@ -161,7 +199,11 @@
           cadence_days_override: p.cadence_days_override || "",
           birthday: p.birthday || "",
           anniversary: p.anniversary || "",
-          spouse_kids: p.spouse_kids || "",
+          spouse_kids: p.spouse_kids || [p.spouse_name, p.kids].filter(Boolean).join(" and "),
+          spouse_name: p.spouse_name || "",
+          kids: p.kids || "",
+          how_we_know: p.how_we_know || "",
+          tags: Array.isArray(p.tags) ? p.tags : String(p.tags || "").split(",").map((s) => s.trim()).filter(Boolean),
           context_note: p.context_note || "",
           holiday_override: p.holiday_override || "",
           muted: Boolean(p.muted),
@@ -217,8 +259,43 @@
       if (!c) throw new CrmApiError("NOT_FOUND", "Contact not found");
       const stamped = "[2026-12-24] " + String(p.note || "").trim();
       c.context_note = c.context_note ? (stamped + "\n" + c.context_note) : stamped;
+      if (!DEMO_STATE.notes[c.contact_id]) DEMO_STATE.notes[c.contact_id] = [];
+      DEMO_STATE.notes[c.contact_id].unshift({
+        note_id: "N-demo-" + Date.now(),
+        contact_id: c.contact_id,
+        noted_on: "2026-12-24",
+        note_text: String(p.note || "").trim(),
+        created_at: "2026-12-24T10:00:00-07:00"
+      });
       DEMO_STATE.items.forEach((it) => { if (it.contact_id === c.contact_id) it.context_note = c.context_note; });
       return { contact_id: c.contact_id, context_note: c.context_note, added_note: stamped };
+    }
+    if (action === "suggestion.accept" || action === "suggestion.dismiss") {
+      let found = null;
+      let cid = "";
+      Object.keys(DEMO_STATE.suggestions).forEach((id) => {
+        const hit = (DEMO_STATE.suggestions[id] || []).find((s) => s.suggestion_id === p.suggestion_id);
+        if (hit) { found = hit; cid = id; }
+      });
+      if (!found) throw new CrmApiError("NOT_FOUND", "Suggestion not found");
+      DEMO_STATE.suggestions[cid] = (DEMO_STATE.suggestions[cid] || []).filter((s) => s.suggestion_id !== p.suggestion_id);
+      const contact = DEMO_STATE.contacts.find((x) => x.contact_id === cid);
+      if (contact) contact.pending_suggestions = (DEMO_STATE.suggestions[cid] || []).length;
+      DEMO_STATE.items.forEach((it) => { if (it.contact_id === cid) it.pending_suggestions = contact ? contact.pending_suggestions : 0; });
+      if (action === "suggestion.accept" && contact) {
+        const stamped = "[2026-12-24] " + found.fact_text;
+        contact.context_note = contact.context_note ? (stamped + "\n" + contact.context_note) : stamped;
+        if (!DEMO_STATE.notes[cid]) DEMO_STATE.notes[cid] = [];
+        DEMO_STATE.notes[cid].unshift({
+          note_id: "N-acc-" + Date.now(),
+          contact_id: cid,
+          noted_on: "2026-12-24",
+          note_text: found.fact_text,
+          created_at: "2026-12-24T10:00:00-07:00"
+        });
+        return { suggestion_id: found.suggestion_id, contact_id: cid, status: "accepted", context_note: contact.context_note };
+      }
+      return { suggestion_id: found.suggestion_id, contact_id: cid, status: "dismissed" };
     }
     if (action === "contact.snooze") {
       const until = p.period === "1m" ? "2027-01-24" : "2026-12-31";
@@ -253,7 +330,7 @@
         if (c.muted) return false;
         if (tiers.length > 0 && !tiers.includes(c.tier)) return false;
         if (tags.length > 0) {
-          const hay = (c.context_note || "").toLowerCase();
+          const hay = ((c.context_note || "") + " " + (c.tags || []).join(" ") + " " + (c.how_we_know || "")).toLowerCase();
           if (!tags.some((tg) => hay.includes(tg))) return false;
         }
         return true;

@@ -65,7 +65,7 @@ function buildTemplateDraft_(templates, contact, triggerType, channel, year, hol
 
   var vars = {
     first: contact.first_name || String(contact.name || '').split(/\s+/)[0] || '',
-    spouse_kids: contact.spouse_kids || '',
+    spouse_kids: composeSpouseKids_(contact.spouse_name, contact.kids, contact.spouse_kids),
     context: contact.context_note || '',
     holiday: holidayLabel || '',
     age: computeAge_(contact.birthday, Number(year))
@@ -157,23 +157,35 @@ function handleDraftPull_(ss) {
   for (var i = 0; i < contacts.length; i++) byId[contacts[i].contact_id] = contacts[i];
 
   var contextMap = getRecentContextByContactMap_(ss);
+  ensureNotesSchema_(ss);
+  var notesMap = getNotesByContactMap_(ss, NOTES_PULL_PER_CONTACT);
   var items = [];
   for (var j = 0; j < qRows.length; j++) {
     var q = qRows[j];
     if (q.status !== 'pending' || q.draft_source === 'manual') continue;
     var c = byId[q.contact_id];
     if (!c) continue;
+    var notes = notesMap[String(q.contact_id)] || [];
+    var remember = publicContactRemember_(c);
+    var rememberContext = composeRememberContext_(c, notes);
     // Privacy: no phone numbers or emails exposed to draft bot
     items.push({
       queue_id: q.queue_id,
+      contact_id: c.contact_id,
       first_name: c.first_name,
       tier: c.tier,
       trigger_type: q.trigger_type,
       channel: q.channel,
       birthday: c.birthday || '',
       anniversary: c.anniversary || '',
-      spouse_kids: c.spouse_kids,
-      context_note: c.context_note,
+      spouse_kids: remember.spouse_kids,
+      spouse_name: remember.spouse_name,
+      kids: remember.kids,
+      how_we_know: remember.how_we_know,
+      tags: remember.tags,
+      context_note: rememberContext || c.context_note,
+      notes: notes,
+      remember_context: rememberContext,
       draft_source: q.draft_source || 'template',
       last_touch_at: c.last_touched_at || '',
       recent_context: contextMap[String(q.contact_id)] || [],

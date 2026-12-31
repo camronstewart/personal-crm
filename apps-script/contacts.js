@@ -33,7 +33,10 @@ function handleContactsList_(ss, req) {
   var todayYmd = formatDateMt_(nowDate_());
   var q = req.q ? String(req.q).trim().toLowerCase() : '';
   var tier = req.tier ? String(req.tier).trim() : '';
+  var tag = req.tag ? String(req.tag).trim() : '';
   var includeMuted = toBool_(req.include_muted);
+  ensureNotesSchema_(ss);
+  var pendingMap = pendingSuggestionCountMap_(ss);
 
   var out = [];
   for (var i = 0; i < contacts.length; i++) {
@@ -41,12 +44,14 @@ function handleContactsList_(ss, req) {
     if (toBool_(c.archived)) continue;
     if (!includeMuted && toBool_(c.muted)) continue;
     if (tier && c.tier !== tier) continue;
+    if (tag && !contactHasTag_(c, tag)) continue;
     if (q) {
-      var hay = (c.name + ' ' + c.email + ' ' + c.phone_e164 + ' ' + c.context_note).toLowerCase();
+      var hay = (c.name + ' ' + c.email + ' ' + c.phone_e164 + ' ' + c.context_note + ' ' + c.tags + ' ' + c.spouse_name + ' ' + c.kids + ' ' + c.how_we_know + ' ' + c.spouse_kids).toLowerCase();
       if (hay.indexOf(q) === -1) continue;
     }
     var cadence = getCadenceForContact_(c, config);
     var daysSince = computeDaysSince_(c, todayYmd);
+    var remember = publicContactRemember_(c);
     out.push({
       contact_id: c.contact_id,
       name: c.name,
@@ -59,7 +64,11 @@ function handleContactsList_(ss, req) {
       cadence_days_override: c.cadence_days_override,
       birthday: c.birthday,
       anniversary: c.anniversary || '',
-      spouse_kids: c.spouse_kids,
+      spouse_kids: remember.spouse_kids,
+      spouse_name: remember.spouse_name,
+      kids: remember.kids,
+      how_we_know: remember.how_we_know,
+      tags: remember.tags,
       context_note: c.context_note,
       holiday_override: c.holiday_override,
       muted: toBool_(c.muted),
@@ -67,10 +76,11 @@ function handleContactsList_(ss, req) {
       last_touched_at: c.last_touched_at,
       last_touched_channel: c.last_touched_channel,
       days_since: daysSince,
-      overdue: cadence !== null && daysSince > cadence && !toBool_(c.muted)
+      overdue: cadence !== null && daysSince > cadence && !toBool_(c.muted),
+      pending_suggestions: pendingMap[String(c.contact_id)] || 0
     });
   }
-  return { contacts: out, count: out.length };
+  return { contacts: out, count: out.length, tags: listCatalogTags_(ss) };
 }
 
 function handleContactGet_(ss, req) {
@@ -89,7 +99,21 @@ function handleContactGet_(ss, req) {
     return String(b.touched_at).localeCompare(String(a.touched_at));
   });
   var contextMap = getRecentContextByContactMap_(ss);
-  return { contact: contact, recent_touches: touches.slice(0, 5), recent_context: contextMap[String(req.contact_id)] || [] };
+  ensureNotesSchema_(ss);
+  var remember = publicContactRemember_(contact);
+  contact.tags = remember.tags;
+  contact.spouse_name = remember.spouse_name;
+  contact.kids = remember.kids;
+  contact.how_we_know = remember.how_we_know;
+  contact.spouse_kids = remember.spouse_kids;
+  return {
+    contact: contact,
+    recent_touches: touches.slice(0, 5),
+    recent_context: contextMap[String(req.contact_id)] || [],
+    notes: readNotesForContact_(ss, req.contact_id, NOTES_MAX_PER_CONTACT),
+    suggestions: readPendingSuggestions_(ss, req.contact_id),
+    tags: listCatalogTags_(ss)
+  };
 }
 
 function nextContactId_(contacts) {
@@ -105,6 +129,7 @@ function nextContactId_(contacts) {
 }
 
 function handleContactSave_(ss, actor, req) {
+  ensureNotesSchema_(ss);
   var sh = getTab_(ss, 'Contacts');
   var contacts = readTable_(ss, 'Contacts', 0);
   var nowIso = formatIsoMt_(nowDate_());
@@ -152,7 +177,11 @@ function handleContactSave_(ss, actor, req) {
     tier: tier,
     cadence_days_override: req.cadence_days_override !== undefined ? req.cadence_days_override : (req.cadence_days !== undefined ? req.cadence_days : (existing ? existing.cadence_days_override : '')),
     birthday: req.birthday !== undefined ? normalizeMonthDay_(req.birthday) : (existing ? existing.birthday : ''),
-    spouse_kids: req.spouse_kids !== undefined ? String(req.spouse_kids).trim() : (existing ? existing.spouse_kids : ''),
+    spouse_name: req.spouse_name !== undefined ? clipRememberField_(req.spouse_name) : (existing ? String(existing.spouse_name || '') : ''),
+    kids: req.kids !== undefined ? clipRememberField_(req.kids) : (existing ? String(existing.kids || '') : ''),
+    how_we_know: req.how_we_know !== undefined ? clipRememberField_(req.how_we_know) : (existing ? String(existing.how_we_know || '') : ''),
+    tags: req.tags !== undefined ? tagsToCsv_(req.tags) : (existing ? tagsToCsv_(existing.tags) : ''),
+    spouse_kids: '',
     context_note: req.context_note !== undefined ? String(req.context_note).trim() : (req.notes !== undefined ? String(req.notes).trim() : (existing ? existing.context_note : '')),
     holiday_override: req.holiday_override !== undefined ? String(req.holiday_override).trim() : (existing ? existing.holiday_override : ''),
     muted: req.muted !== undefined ? toBool_(req.muted) : (existing ? toBool_(existing.muted) : false),
@@ -167,12 +196,22 @@ function handleContactSave_(ss, actor, req) {
     anniversary: req.anniversary !== undefined ? normalizeMonthDay_(req.anniversary) : (existing ? (existing.anniversary || '') : '')
   };
 
+  var legacySpouse = req.spouse_kids !== undefined ? String(req.spouse_kids).trim() : (existing ? String(existing.spouse_kids || '') : '');
+  if (!updated.spouse_name && !updated.kids && legacySpouse && req.spouse_name === undefined && req.kids === undefined) {
+    updated.spouse_name = clipRememberField_(legacySpouse);
+  }
+  updated.spouse_kids = composeSpouseKids_(updated.spouse_name, updated.kids, legacySpouse);
+  if (updated.tags) rememberCatalogTags_(ss, updated.tags);
+
   if (existing) {
     sh.getRange(existing._row, 1, 1, CRM_TABS.Contacts.length).setValues([rowToArray_('Contacts', updated)]);
   } else {
     appendRowsSafe_(sh, [rowToArray_('Contacts', updated)], 1, 0);
   }
   writeAudit_(ss, actor, 'contact.save', req.request_id || '', 'contact', updated.contact_id, existing, updated, 'ok');
+  var remember = publicContactRemember_(updated);
+  updated.tags = remember.tags;
+  updated.spouse_kids = remember.spouse_kids;
   return { contact: updated };
 }
 
@@ -335,6 +374,7 @@ function handleContactNote_(ss, actor, req) {
   if (!rawNote) throw makeError_('VALIDATION', 'note is required');
   var cleanNote = rawNote.replace(/[\r\n]+/g, ' ').slice(0, 400);
 
+  ensureNotesSchema_(ss);
   var sh = getTab_(ss, 'Contacts');
   var contacts = readTable_(ss, 'Contacts', 0);
   var c = null;
@@ -353,8 +393,9 @@ function handleContactNote_(ss, actor, req) {
 
   sh.getRange(c._row, 14).setValue(combined);
   sh.getRange(c._row, 24).setValue(nowIso);
+  var noteRow = appendContactNoteRow_(ss, c.contact_id, cleanNote, todayYmd);
   writeAudit_(ss, actor, 'contact.note', req.request_id || '', 'contact', c.contact_id, { context_note: prev }, { context_note: combined }, 'ok');
-  return { contact_id: c.contact_id, context_note: combined, added_note: stamped };
+  return { contact_id: c.contact_id, context_note: combined, added_note: stamped, note: noteRow };
 }
 
 /**

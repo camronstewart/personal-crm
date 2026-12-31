@@ -355,6 +355,7 @@ async function runViewport(browser, viewport, label) {
   const manualResetBox = await measureTap(page, '.queue-card[data-qid="Q-EX-MANUAL"] [data-action="reset-draft"]');
   if (manualResetBox.height < 44) throw new Error(label + ": manual reset button height " + manualResetBox.height);
 
+  await page.$eval(resetSel, (el) => el.scrollIntoView({ block: "center", inline: "nearest" }));
   await page.click(resetSel);
   await page.waitForFunction(() => {
     const card = document.querySelector('.queue-card[data-qid="Q-EX-AI"]');

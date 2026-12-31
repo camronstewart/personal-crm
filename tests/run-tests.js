@@ -6,7 +6,7 @@ const { MockSpreadsheet, createGasEnv } = require('./gas-mock');
 
 const APPS_DIR = path.resolve(__dirname, '../apps-script');
 const SRC_FILES = [
-  'util.js', 'context.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
+  'util.js', 'context.js', 'notes.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
   'drafts.js', 'queue.js', 'gmailsync.js', 'calsync.js',
   'shortlist.js', 'calc.js', 'setup.js', 'triggers.js', 'api.js'
 ];
@@ -605,7 +605,7 @@ test('V2-03: gmailsync extracts bounded Gmail snippets into RecentContext with i
   assert.strictEqual(map['P-010'][1].snippet, 'Are you still up for skiing next week?');
 });
 
-test('V2-04: doGet schema_version=3, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
+test('V2-04: doGet schema_version=4, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
   const ss = buildTestSheet();
   const pepper = 'test-pepper';
   const syncKey = 'sync-secret-123';
@@ -623,7 +623,7 @@ test('V2-04: doGet schema_version=3, draft.pull/propose manual protection, today
   // Check schema_version === 2
   const getResp = JSON.parse(ctx.doGet().text);
   assert.strictEqual(getResp.ok, true);
-  assert.strictEqual(getResp.data.schema_version, 3);
+  assert.strictEqual(getResp.data.schema_version, 4);
 
   // Add contact + queue items (one template, one manual)
   ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
@@ -950,6 +950,164 @@ test('V4-01: contacts.import bulk-creates with add defaults, skips duplicates, a
   assert.strictEqual(again.data.created_count, 2);
   const names = ctx.readTable_(ss, 'Contacts', 0).map(r => r.name).sort();
   assert.strictEqual(names.join(','), 'Alex Rivera,Casey Morgan,Jordan Lee');
+});
+
+test('V4-02: structured remember fields, tags, dated notes, and tag filter', () => {
+  const { ctx, ss, draftKey } = makeV3Ctx('2026-12-31T10:00:00-07:00');
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  const saved = ctx.dispatchApiRequest_({
+    action: 'contact.add',
+    session: sess.session,
+    name: 'EXAMPLE Avery Quinn',
+    phone: '801-555-0404',
+    spouse_name: 'Sarah',
+    kids: 'Emma 8, Liam 5',
+    how_we_know: 'Church ward',
+    tags: ['BYU football', 'Church'],
+    context_note: 'Ask about the bowl game'
+  });
+  assert.strictEqual(saved.ok, true);
+  assert.strictEqual(saved.data.contact.spouse_name, 'Sarah');
+  assert.strictEqual(saved.data.contact.kids, 'Emma 8, Liam 5');
+  assert.strictEqual(saved.data.contact.spouse_kids, 'Sarah and Emma 8, Liam 5');
+  assert.strictEqual(saved.data.contact.tags.join(','), 'BYU football,Church');
+
+  const cid = saved.data.contact.contact_id;
+  const noteRes = ctx.dispatchApiRequest_({
+    action: 'contact.note',
+    session: sess.session,
+    contact_id: cid,
+    note: 'Their son just left on a mission'
+  });
+  assert.strictEqual(noteRes.ok, true);
+  assert.ok(noteRes.data.context_note.includes('[2026-12-31] Their son just left on a mission'));
+  assert.strictEqual(noteRes.data.note.noted_on, '2026-12-31');
+
+  const listed = ctx.dispatchApiRequest_({
+    action: 'contacts.list',
+    session: sess.session,
+    tag: 'BYU football'
+  });
+  assert.strictEqual(listed.ok, true);
+  assert.strictEqual(listed.data.contacts.length, 1);
+  assert.strictEqual(listed.data.contacts[0].contact_id, cid);
+  assert.ok(listed.data.tags.includes('Neighbor'));
+
+  const got = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: cid });
+  assert.strictEqual(got.ok, true);
+  assert.strictEqual(got.data.notes.length, 1);
+  assert.strictEqual(got.data.notes[0].note_text, 'Their son just left on a mission');
+  assert.strictEqual(got.data.contact.how_we_know, 'Church ward');
+
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-440', cid, 'overdue', 'overdue:' + cid + ':2026-12-31', '2026-12-31', 'iMessage', 'Hey Avery', '', 'template', '', 'pending', '', '2026-12-31T06:00:00-07:00', '2026-12-31T06:00:00-07:00', '']
+  ], 1, 0);
+  const pull = ctx.dispatchApiRequest_({ action: 'draft.pull', key: draftKey });
+  assert.strictEqual(pull.ok, true);
+  const item = pull.data.items.find(it => it.queue_id === 'Q-440');
+  assert.ok(item);
+  assert.strictEqual(item.spouse_name, 'Sarah');
+  assert.ok(item.tags.includes('Church'));
+  assert.ok(item.remember_context.includes('Sarah'));
+  assert.ok(item.context_note.includes('Their son just left on a mission'));
+  assert.strictEqual('phone_e164' in item, false);
+  assert.strictEqual('email' in item, false);
+});
+
+test('V4-04: notes past 40 are archived, never deleted, and the app still shows the newest 40', () => {
+  const { ctx, ss } = makeV3Ctx('2026-12-31T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-401','EXAMPLE Drew','Drew','801-555-0401','+18015550401','','drew@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  for (let i = 1; i <= 41; i++) {
+    const res = ctx.dispatchApiRequest_({
+      action: 'contact.note',
+      session: sess.session,
+      contact_id: 'P-401',
+      note: 'EXAMPLE note ' + i
+    });
+    assert.strictEqual(res.ok, true);
+  }
+
+  const live = ctx.readTable_(ss, 'ContactNotes', 0).filter(r => r.contact_id === 'P-401');
+  const archived = ctx.readTable_(ss, 'ContactNotesArchive', 0).filter(r => r.contact_id === 'P-401');
+  assert.strictEqual(live.length, 40);
+  assert.strictEqual(archived.length, 1);
+  assert.strictEqual(archived[0].note_text, 'EXAMPLE note 1');
+  assert.ok(archived[0].archived_at);
+  assert.ok(!live.some(r => r.note_text === 'EXAMPLE note 1'));
+  assert.ok(live.some(r => r.note_text === 'EXAMPLE note 41'));
+
+  const got = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-401' });
+  assert.strictEqual(got.ok, true);
+  assert.strictEqual(got.data.notes.length, 40);
+  assert.ok(got.data.notes.some(n => n.note_text === 'EXAMPLE note 41'));
+  assert.ok(!got.data.notes.some(n => n.note_text === 'EXAMPLE note 1'));
+});
+
+test('V4-03: suggestion.push uses DRAFT_KEY; Accept moves fact into notes; Dismiss stays separate', () => {
+  const { ctx, ss, syncKey, draftKey } = makeV3Ctx('2026-12-31T11:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-301','EXAMPLE Blake','Blake','801-555-0301','+18015550301','','blake@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  const forbidden = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    key: syncKey,
+    items: [{ contact_id: 'P-301', fact_text: 'Should not write', source: 'iMessage', source_date: '2026-12-20' }]
+  });
+  assert.strictEqual(forbidden.ok, false);
+  assert.strictEqual(forbidden.error.code, 'FORBIDDEN');
+
+  const pushed = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    key: draftKey,
+    items: [
+      { contact_id: 'P-301', fact_text: 'Spouse is Jordan', field_hint: 'spouse_name', source: 'iMessage', source_date: '2026-12-20' },
+      { contact_id: 'P-301', fact_text: 'Spouse is Jordan', field_hint: 'spouse_name', source: 'iMessage', source_date: '2026-12-20' },
+      { contact_id: 'P-999', fact_text: 'Unknown person', source: 'Gmail', source_date: '2026-12-21' }
+    ]
+  });
+  assert.strictEqual(pushed.ok, true);
+  assert.strictEqual(pushed.data.inserted, 1);
+  assert.strictEqual(pushed.data.skipped, 2);
+
+  const got = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-301' });
+  assert.strictEqual(got.data.suggestions.length, 1);
+  assert.strictEqual(got.data.suggestions[0].fact_text, 'Spouse is Jordan');
+  assert.strictEqual(got.data.contact.spouse_name, '');
+
+  const sid = got.data.suggestions[0].suggestion_id;
+  const accepted = ctx.dispatchApiRequest_({ action: 'suggestion.accept', session: sess.session, suggestion_id: sid });
+  assert.strictEqual(accepted.ok, true);
+  assert.strictEqual(accepted.data.status, 'accepted');
+  assert.ok(accepted.data.context_note.includes('Spouse is Jordan'));
+
+  const after = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-301' });
+  assert.strictEqual(after.data.suggestions.length, 0);
+  assert.strictEqual(after.data.contact.spouse_name, 'Jordan');
+  assert.ok(after.data.notes.some(n => n.note_text === 'Spouse is Jordan'));
+
+  const pushed2 = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    key: draftKey,
+    contact_id: 'P-301',
+    fact_text: 'Likes trail running',
+    source: 'Gmail',
+    source_date: '2026-12-22'
+  });
+  assert.strictEqual(pushed2.data.inserted, 1);
+  const pending = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-301' });
+  const dismissId = pending.data.suggestions[0].suggestion_id;
+  const dismissed = ctx.dispatchApiRequest_({ action: 'suggestion.dismiss', session: sess.session, suggestion_id: dismissId });
+  assert.strictEqual(dismissed.ok, true);
+  const afterDismiss = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-301' });
+  assert.strictEqual(afterDismiss.data.suggestions.length, 0);
+  assert.ok(!String(afterDismiss.data.contact.context_note || '').includes('Likes trail running'));
 });
 
 console.log(`

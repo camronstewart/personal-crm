@@ -30,11 +30,12 @@ function setup() {
   var ss = getCrmSpreadsheet_();
   ss.setSpreadsheetTimeZone(CRM_TZ);
 
-  // Ensure RecentContext tab (v2) and Contacts.anniversary col Y (v3) before verifying all tabs
+  // Ensure RecentContext tab (v2), Contacts.anniversary col Y (v3), and notes/tags tabs (v4)
   ensureRecentContextTab_(ss);
   ensureContactsAnniversaryCol_(ss);
+  ensureNotesSchema_(ss);
 
-  // Verify all 13 tabs exist and headers match
+  // Verify all tabs exist and headers match
   var tabNames = Object.keys(CRM_TABS);
   for (var i = 0; i < tabNames.length; i++) {
     var name = tabNames[i];
