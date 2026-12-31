@@ -20,6 +20,7 @@ var CRM_TABS = {
   Audit: ['audit_id','ts','actor','action','request_id','entity','entity_id','before_json','after_json','result'],
   RecentContext: ['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at'],
   ContactNotes: ['note_id','contact_id','noted_on','note_text','created_at'],
+  ContactNotesArchive: ['note_id','contact_id','noted_on','note_text','created_at','archived_at'],
   NoteSuggestions: ['suggestion_id','contact_id','fact_text','field_hint','source','source_date','status','created_at','resolved_at'],
   TagCatalog: ['tag_name','created_at']
 };

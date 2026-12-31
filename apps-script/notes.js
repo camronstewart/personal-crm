@@ -60,6 +60,7 @@ function seedDefaultTags_(ss) {
 function ensureNotesSchema_(ss) {
   ensureContactsNotesCols_(ss);
   ensureTabWithHeaders_(ss, 'ContactNotes');
+  ensureTabWithHeaders_(ss, 'ContactNotesArchive');
   ensureTabWithHeaders_(ss, 'NoteSuggestions');
   ensureTabWithHeaders_(ss, 'TagCatalog');
   seedDefaultTags_(ss);
@@ -281,8 +282,17 @@ function pruneOldNotes_(ss, contactId) {
     return String(a.created_at || a.noted_on || '').localeCompare(String(b.created_at || b.noted_on || ''));
   });
   var drop = rows.length - NOTES_MAX_PER_CONTACT;
+  var nowIso = formatIsoMt_(nowDate_());
+  var archiveRows = [];
   for (var i = 0; i < drop; i++) {
-    sh.getRange(rows[i]._row, 1, 1, CRM_TABS.ContactNotes.length).clearContent();
+    archiveRows.push([
+      rows[i].note_id, rows[i].contact_id, rows[i].noted_on,
+      rows[i].note_text, rows[i].created_at, nowIso
+    ]);
+  }
+  appendRowsSafe_(getTab_(ss, 'ContactNotesArchive'), archiveRows, 1, 0);
+  for (var j = 0; j < drop; j++) {
+    sh.getRange(rows[j]._row, 1, 1, CRM_TABS.ContactNotes.length).clearContent();
   }
 }
 

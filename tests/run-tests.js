@@ -1015,6 +1015,39 @@ test('V4-02: structured remember fields, tags, dated notes, and tag filter', () 
   assert.strictEqual('email' in item, false);
 });
 
+test('V4-04: notes past 40 are archived, never deleted, and the app still shows the newest 40', () => {
+  const { ctx, ss } = makeV3Ctx('2026-12-31T12:00:00-07:00');
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
+    ['P-401','EXAMPLE Drew','Drew','801-555-0401','+18015550401','','drew@example.com','','iMessage','Inner Circle','','','','','',false,'','','','','',false,'2026-01-01T00:00:00-07:00','2026-01-01T00:00:00-07:00','']
+  ], 1, 0);
+  const sess = ctx.mintDeviceSession_(ss, 'owner@example.com', 'iPhone', false);
+
+  for (let i = 1; i <= 41; i++) {
+    const res = ctx.dispatchApiRequest_({
+      action: 'contact.note',
+      session: sess.session,
+      contact_id: 'P-401',
+      note: 'EXAMPLE note ' + i
+    });
+    assert.strictEqual(res.ok, true);
+  }
+
+  const live = ctx.readTable_(ss, 'ContactNotes', 0).filter(r => r.contact_id === 'P-401');
+  const archived = ctx.readTable_(ss, 'ContactNotesArchive', 0).filter(r => r.contact_id === 'P-401');
+  assert.strictEqual(live.length, 40);
+  assert.strictEqual(archived.length, 1);
+  assert.strictEqual(archived[0].note_text, 'EXAMPLE note 1');
+  assert.ok(archived[0].archived_at);
+  assert.ok(!live.some(r => r.note_text === 'EXAMPLE note 1'));
+  assert.ok(live.some(r => r.note_text === 'EXAMPLE note 41'));
+
+  const got = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-401' });
+  assert.strictEqual(got.ok, true);
+  assert.strictEqual(got.data.notes.length, 40);
+  assert.ok(got.data.notes.some(n => n.note_text === 'EXAMPLE note 41'));
+  assert.ok(!got.data.notes.some(n => n.note_text === 'EXAMPLE note 1'));
+});
+
 test('V4-03: suggestion.push uses DRAFT_KEY; Accept moves fact into notes; Dismiss stays separate', () => {
   const { ctx, ss, syncKey, draftKey } = makeV3Ctx('2026-12-31T11:00:00-07:00');
   ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [

@@ -20,9 +20,15 @@ Existing columns stay in place:
 
 ### `ContactNotes`
 
-Dated capture log.
+Dated capture log. The app shows only the newest 40 notes per contact.
 
 `note_id, contact_id, noted_on, note_text, created_at`
+
+### `ContactNotesArchive`
+
+When a contact goes past 40 notes, the oldest rows are moved here. Notes are never deleted.
+
+`note_id, contact_id, noted_on, note_text, created_at, archived_at`
 
 ### `NoteSuggestions`
 
