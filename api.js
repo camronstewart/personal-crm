@@ -66,8 +66,57 @@
         holiday_override: "", muted: false, snoozed_until: "",
         last_touched_at: "2026-12-10T10:00:00-07:00", last_touched_channel: "imessage",
         days_since: 14, overdue: false
+      },
+      {
+        contact_id: "P-004", name: "EXAMPLE Taylor Brooks", first_name: "Taylor",
+        phone_raw: "(801) 555-0104", phone_e164: "+18015550104", alt_phones_e164: "",
+        email: "taylor@example.com", alt_emails: "", preferred_channel: "iMessage",
+        tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
+        birthday: "", anniversary: "", spouse_kids: "", spouse_name: "", kids: "",
+        how_we_know: "Season tickets", tags: ["BYU football", "Neighbor"],
+        context_note: "EXAMPLE contact · season tickets",
+        pending_suggestions: 0, holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-12-01T10:00:00-07:00", last_touched_channel: "imessage",
+        days_since: 23, overdue: false
+      },
+      {
+        contact_id: "P-005", name: "EXAMPLE Morgan Ellis", first_name: "Morgan",
+        phone_raw: "(801) 555-0105", phone_e164: "+18015550105", alt_phones_e164: "",
+        email: "morgan@example.com", alt_emails: "", preferred_channel: "iMessage",
+        tier: "Close Friends & Family", cadence_days: 75, cadence_days_override: "",
+        birthday: "", anniversary: "", spouse_kids: "", spouse_name: "", kids: "",
+        how_we_know: "College friend", tags: ["BYU football", "College"],
+        context_note: "EXAMPLE contact · tailgate crew",
+        pending_suggestions: 0, holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-11-18T10:00:00-07:00", last_touched_channel: "imessage",
+        days_since: 36, overdue: false
+      },
+      {
+        contact_id: "P-006", name: "EXAMPLE Jamie Park", first_name: "Jamie",
+        phone_raw: "(801) 555-0106", phone_e164: "+18015550106", alt_phones_e164: "",
+        email: "jamie@example.com", alt_emails: "", preferred_channel: "Gmail",
+        tier: "Professional Network", cadence_days: 120, cadence_days_override: "",
+        birthday: "", anniversary: "", spouse_kids: "", spouse_name: "", kids: "",
+        how_we_know: "Alumni group", tags: ["BYU football"],
+        context_note: "EXAMPLE contact · prefers Gmail",
+        pending_suggestions: 0, holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-11-02T10:00:00-07:00", last_touched_channel: "gmail",
+        days_since: 52, overdue: false
+      },
+      {
+        contact_id: "P-007", name: "EXAMPLE Drew Carter", first_name: "Drew",
+        phone_raw: "(801) 555-0107", phone_e164: "+18015550107", alt_phones_e164: "",
+        email: "drew@example.com", alt_emails: "", preferred_channel: "iMessage",
+        tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
+        birthday: "", anniversary: "", spouse_kids: "", spouse_name: "", kids: "",
+        how_we_know: "Brother-in-law", tags: ["BYU football", "Family"],
+        context_note: "EXAMPLE contact · touched 2d ago",
+        pending_suggestions: 0, holiday_override: "", muted: false, snoozed_until: "",
+        last_touched_at: "2026-12-22T10:00:00-07:00", last_touched_channel: "imessage",
+        days_since: 2, overdue: false
       }
     ],
+    group_nudges: {},
     items: [
       {
         queue_id: "Q-demo1", contact_id: "P-001", name: "EXAMPLE Alex Rivera",
@@ -134,7 +183,8 @@
           next_holiday: "Christmas (2026-12-25)"
         },
         upcoming_dates: DEMO_STATE.upcoming_dates.slice(),
-        tags: DEMO_STATE.tags.slice()
+        tags: DEMO_STATE.tags.slice(),
+        group_nudges: Object.assign({}, DEMO_STATE.group_nudges)
       };
     }
     if (action === "contacts.list") {
@@ -367,6 +417,102 @@
       });
       return { occasion: p.occasion || "new_years", queued: qids.length, skipped_existing: 0, skipped_manual: 0, queue_ids: qids };
     }
+
+    if (action === "group.preview" || action === "group.queue") {
+      const wantTag = String(p.tag || "").trim();
+      const catalogTag = DEMO_STATE.tags.find((t) => String(t).toLowerCase() === wantTag.toLowerCase());
+      if (!catalogTag) throw new CrmApiError("VALIDATION", "Tag not found in TagCatalog: " + wantTag);
+      const reason = String(p.reason || "check_in").toLowerCase();
+      const reasonText = String(p.reason_text || "").trim();
+      const defaultTpl = reason === "game_win"
+        ? (reasonText ? "Cougs!! {reason_text}. Were you watching, {first_name}?" : "What a win!! Were you watching, {first_name}?")
+        : reason === "holiday"
+          ? (reasonText ? "Happy {reason_text}, {first_name}! Hope you and the family are having a great one." : "Happy holidays, {first_name}! Hope you and the family are doing great.")
+          : reason === "custom"
+            ? (reasonText ? "Hey {first_name} — {reason_text}" : "Hey {first_name}, hope you are doing well!")
+            : (reasonText ? "Hey {first_name}, {reason_text} — how have things been lately?" : "Hey {first_name}, been thinking about you! How have things been lately?");
+      const templateText = String(p.template_text || "").trim() || defaultTpl;
+      const renderDraft = (c) => templateText.replace(/\{first_name\}/g, c.first_name).replace(/\{reason_text\}/g, reasonText).replace(/\s{2,}/g, " ").trim();
+      const openByCid = {};
+      DEMO_STATE.items.forEach((it) => {
+        if (it.status === "pending" || it.status === "opened") openByCid[it.contact_id] = it;
+      });
+      const matched = DEMO_STATE.contacts.filter((c) => !c.muted && (c.tags || []).some((t) => String(t).toLowerCase() === catalogTag.toLowerCase()));
+      const eligible = [];
+      const skipped = [];
+      matched.forEach((c) => {
+        const ch = c.preferred_channel === "Gmail" && c.email ? "Gmail" : (c.phone_e164 ? "iMessage" : (c.email ? "Gmail" : ""));
+        if (!ch) {
+          skipped.push({ contact_id: c.contact_id, name: c.name, first_name: c.first_name, reason: "no_channel", reason_label: "No phone or email", can_add_back: false, days_since: c.days_since });
+        } else if (typeof c.days_since === "number" && c.days_since <= 3) {
+          skipped.push({ contact_id: c.contact_id, name: c.name, first_name: c.first_name, channel: ch, reason: "recent_touch", reason_label: "touched " + c.days_since + "d ago", can_add_back: true, days_since: c.days_since });
+        } else if (openByCid[c.contact_id]) {
+          skipped.push({ contact_id: c.contact_id, name: c.name, first_name: c.first_name, channel: ch, reason: "has_card", reason_label: "already on Today (" + openByCid[c.contact_id].trigger_type + ")", can_add_back: true, days_since: c.days_since });
+        } else {
+          eligible.push({ contact_id: c.contact_id, name: c.name, first_name: c.first_name, channel: ch, days_since: c.days_since, draft_preview: renderDraft(c) });
+        }
+      });
+      eligible.sort((a, b) => (b.days_since || 9999) - (a.days_since || 9999));
+      const offset = Math.max(0, Number(p.offset || 0) || 0);
+      const page = eligible.slice(offset, offset + 15);
+      const moreCount = Math.max(0, eligible.length - (offset + page.length));
+      if (action === "group.preview") {
+        return {
+          tag: catalogTag, reason, reason_text: reasonText, template_text: templateText,
+          today_ymd: "2027-01-01", expires_on: "2027-01-04", offset, limit: 15,
+          nudge: null, members: page, skipped, more_count: moreCount, total_eligible: eligible.length,
+          sample_draft: page[0] ? page[0].draft_preview : renderDraft({ first_name: "Alex" })
+        };
+      }
+      const excludeSet = new Set(Array.isArray(p.exclude_ids) ? p.exclude_ids : []);
+      const includeList = Array.isArray(p.include_ids) ? p.include_ids : [];
+      const targetIds = page.map((m) => m.contact_id).filter((id) => !excludeSet.has(id));
+      includeList.forEach((id) => { if (!excludeSet.has(id) && !targetIds.includes(id)) targetIds.push(id); });
+      const nudgeId = "G-demo" + String(Date.now()).slice(-4);
+      const nudge = { nudge_id: nudgeId, tag: catalogTag, reason, reason_text: reasonText, created_on: "2027-01-01", expires_on: "2027-01-04", status: "open" };
+      DEMO_STATE.group_nudges[nudgeId] = nudge;
+      const qids = [];
+      targetIds.forEach((cid, idx) => {
+        const c = DEMO_STATE.contacts.find((x) => x.contact_id === cid);
+        if (!c) return;
+        const ch = c.preferred_channel === "Gmail" && c.email ? "Gmail" : (c.phone_e164 ? "iMessage" : "Gmail");
+        const qid = "Q-grp-" + Date.now() + "-" + idx;
+        qids.push(qid);
+        DEMO_STATE.items.push({
+          queue_id: qid, contact_id: c.contact_id, name: c.name,
+          trigger_type: "group", badge: "👥 Group nudge", due_date: "2027-01-01",
+          days_overdue: 0, channel: ch, phone_e164: c.phone_e164, email: c.email,
+          draft_text: renderDraft(c), draft_subject: ch === "Gmail" ? (reasonText || "Checking in") : "",
+          status: "pending", draft_source: "template", nudge_id: nudgeId,
+          last_touched_at: c.last_touched_at, context_note: c.context_note,
+          tags: c.tags || [], tier: c.tier, cadence_days: c.cadence_days, recent_context: []
+        });
+      });
+      return { nudge_id: nudgeId, nudge, queued_count: qids.length, skipped_count: skipped.length, queue_ids: qids };
+    }
+    if (action === "group.update_member") {
+      const it = DEMO_STATE.items.find((x) => x.queue_id === p.queue_id);
+      if (!it) throw new CrmApiError("NOT_FOUND", "Queue item not found");
+      if (p.member_action === "edit") {
+        it.draft_text = p.draft_text || it.draft_text;
+        it.draft_source = "manual";
+        return { queue_id: it.queue_id, action: "edit", draft_source: "manual" };
+      }
+      it.status = "dismissed";
+      return { queue_id: it.queue_id, action: p.member_action || "skip", status: "dismissed" };
+    }
+    if (action === "group.close") {
+      let closed = 0;
+      DEMO_STATE.items.forEach((it) => {
+        if (it.nudge_id === p.nudge_id && (it.status === "pending" || it.status === "opened")) {
+          it.status = "dismissed";
+          closed++;
+        }
+      });
+      if (DEMO_STATE.group_nudges[p.nudge_id]) DEMO_STATE.group_nudges[p.nudge_id].status = "done";
+      return { nudge_id: p.nudge_id, status: "done", closed_count: closed };
+    }
+
     if (action === "config.get") return { config: DEMO_STATE.config };
     if (action === "auth.devices") return { devices: [] };
     return { ok: true };

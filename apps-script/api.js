@@ -13,14 +13,15 @@ var ROLE_ACTIONS = {
     'touch.log', 'contacts.list', 'contact.get', 'contact.save', 'contact.add', 'contact.update', 'contact.note', 'contact.snooze', 'contact.mute', 'contact.archive', 'contacts.import', 'dates.queue_today', 'campaign.preview', 'campaign.queue',
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
     'config.get', 'config.set', 'sync.run_google',
-    'tags.list', 'suggestion.accept', 'suggestion.dismiss'
+    'tags.list', 'suggestion.accept', 'suggestion.dismiss',
+    'group.preview', 'group.queue', 'group.update_member', 'group.add_back', 'group.close'
   ]
 };
 
 var READ_ONLY_ACTIONS = {
   'auth.devices': true, 'today.get': true, 'contacts.list': true, 'contact.get': true,
   'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true,
-  'tags.list': true
+  'tags.list': true, 'group.preview': true
 };
 
 function jsonResponse_(obj) {
@@ -28,7 +29,7 @@ function jsonResponse_(obj) {
 }
 
 function doGet() {
-  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 4, tz: CRM_TZ } });
+  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 5, tz: CRM_TZ } });
 }
 
 function doPost(e) {
@@ -55,6 +56,7 @@ function dispatchApiRequest_(req) {
 
     var ss = getCrmSpreadsheet_();
     ensureNotesSchema_(ss);
+    ensureV5Schema_(ss);
     var isReadOnly = !!READ_ONLY_ACTIONS[action];
 
     if (isReadOnly) {
@@ -76,6 +78,7 @@ function dispatchApiRequest_(req) {
       }
       var data = executeAction_(ss, auth, action, req);
       if (action !== 'auth.pair' && action !== 'auth.code') {
+        enforceOneCardPerContact_(ss, formatDateMt_(nowDate_()));
         refreshCalc_(ss);
       }
       return { ok: true, data: data };
@@ -141,6 +144,11 @@ function executeAction_(ss, auth, action, req) {
     case 'suggestion.push': return handleSuggestionPush_(ss, auth.actor, req);
     case 'suggestion.accept': return handleSuggestionAccept_(ss, auth.actor, req);
     case 'suggestion.dismiss': return handleSuggestionDismiss_(ss, auth.actor, req);
+    case 'group.preview': return handleGroupPreview_(ss, req);
+    case 'group.queue': return handleGroupQueue_(ss, auth.actor, req);
+    case 'group.update_member': return handleGroupUpdateMember_(ss, auth.actor, req);
+    case 'group.add_back': return handleGroupAddBack_(ss, auth.actor, req);
+    case 'group.close': return handleGroupClose_(ss, auth.actor, req);
     default: throw makeError_('VALIDATION', 'Unknown action: ' + action);
   }
 }
