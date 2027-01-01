@@ -5,7 +5,13 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const puppeteer = require("puppeteer-core");
+let puppeteer;
+try {
+  puppeteer = require("puppeteer-core");
+} catch (_) {
+  console.log("SKIP: puppeteer-core is not installed in this environment. Use tests/verify_v5_group_ui.js or tests/verify_v5_life_ui.js (playwright-core) instead.");
+  process.exit(0);
+}
 
 const ROOT = path.resolve(__dirname, "..");
 const MIME = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".png": "image/png", ".webmanifest": "application/manifest+json" };

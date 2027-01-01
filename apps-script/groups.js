@@ -15,17 +15,22 @@ var GROUP_RECENT_TOUCH_DAYS = 3;
  */
 function ensureV5Schema_(ss) {
   ensureTabWithHeaders_(ss, 'GroupNudges');
+  ensureTabWithHeaders_(ss, 'LifeEvents');
   var qSh = getTab_(ss, 'DraftQueue');
-  var colIdx = CRM_TABS.DraftQueue.indexOf('nudge_id') + 1;
-  if (colIdx <= 0) return;
-  if (qSh.getMaxColumns() < colIdx) {
-    qSh.insertColumnsAfter(qSh.getMaxColumns(), colIdx - qSh.getMaxColumns());
-  }
-  var cur = String(qSh.getRange(1, colIdx).getValue() || '').trim();
-  if (!cur) {
-    qSh.getRange(1, colIdx).setValue('nudge_id');
-  } else if (cur !== 'nudge_id') {
-    throw makeError_('SCHEMA', 'Header mismatch on DraftQueue col ' + colIdx + ': expected nudge_id, got ' + cur);
+  var colsToEnsure = ['nudge_id', 'event_id'];
+  for (var i = 0; i < colsToEnsure.length; i++) {
+    var colName = colsToEnsure[i];
+    var colIdx = CRM_TABS.DraftQueue.indexOf(colName) + 1;
+    if (colIdx <= 0) continue;
+    if (qSh.getMaxColumns() < colIdx) {
+      qSh.insertColumnsAfter(qSh.getMaxColumns(), colIdx - qSh.getMaxColumns());
+    }
+    var cur = String(qSh.getRange(1, colIdx).getValue() || '').trim();
+    if (!cur) {
+      qSh.getRange(1, colIdx).setValue(colName);
+    } else if (cur !== colName) {
+      throw makeError_('SCHEMA', 'Header mismatch on DraftQueue col ' + colIdx + ': expected ' + colName + ', got ' + cur);
+    }
   }
 }
 

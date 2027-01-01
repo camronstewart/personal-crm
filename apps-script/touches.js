@@ -124,6 +124,8 @@ function insertTouchesBatch_(ss, rowsToInsert, contactsById, autoCloseSource) {
         continue;
       }
 
+      // v5 Phase B: life_event rows NEVER auto-close from synced touches (Camron marks Done)
+      if (q.trigger_type === 'life_event') continue;
       if (!autoCloseSource) continue;
       if (q.status !== 'opened') continue;
       var outDt = outgoingByContact[q.contact_id];

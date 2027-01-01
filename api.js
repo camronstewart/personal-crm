@@ -117,6 +117,27 @@
       }
     ],
     group_nudges: {},
+    life_events: [
+      {
+        event_id: "E-demo0001",
+        contact_id: "P-003",
+        kind: "mission",
+        label: "EXAMPLE Josh mission to Brazil",
+        event_date: "2026-10-01",
+        checkin_offsets: ["1mo", "3mo", "12mo", { date: "2028-10-01", label: "homecoming" }],
+        schedule: [
+          { n: 1, date: "2026-11-01", label: "1mo" },
+          { n: 2, date: "2027-01-01", label: "3mo" },
+          { n: 3, date: "2027-10-01", label: "12mo" },
+          { n: 4, date: "2028-10-01", label: "homecoming" }
+        ],
+        next_checkin_on: "2027-01-01",
+        checkin_n: 2,
+        status: "active",
+        source_note_id: "N-demo0002",
+        tone: "normal"
+      }
+    ],
     items: [
       {
         queue_id: "Q-demo1", contact_id: "P-001", name: "EXAMPLE Alex Rivera",
@@ -131,6 +152,22 @@
         pending_suggestions: 1,
         tier: "Inner Circle", cadence_days: 30, cadence_days_override: "",
         birthday: "1990-12-24", anniversary: "2018-12-28", recent_context: []
+      },
+      {
+        queue_id: "Q-demo-life", contact_id: "P-003", name: "EXAMPLE Casey Morgan",
+        trigger_type: "life_event", badge: "🌱 Follow-up", due_date: "2027-01-01",
+        days_overdue: 0, channel: "iMessage", phone_e164: "+18015550103", email: "casey@example.com",
+        draft_text: "Hey Casey, cannot believe it has been 3 months already for EXAMPLE Josh mission to Brazil. How is it going?",
+        draft_subject: "", status: "pending", draft_source: "template", event_id: "E-demo0001",
+        life_event: {
+          event_id: "E-demo0001", kind: "mission", label: "EXAMPLE Josh mission to Brazil",
+          event_date: "2026-10-01", checkin_n: 2, tone: "normal",
+          reason_line: "EXAMPLE Josh mission to Brazil (3 months out). Check in with Casey?"
+        },
+        talked_recently: false,
+        last_touched_at: "2026-12-10T10:00:00-07:00",
+        context_note: "Work peer · church friend", tags: ["Church", "Work"],
+        tier: "Professional Network", cadence_days: 120, recent_context: []
       },
       {
         queue_id: "Q-demo2", contact_id: "P-002", name: "EXAMPLE Jordan Lee",
@@ -170,13 +207,44 @@
     }
   };
 
+
+  function demoOutreachRank(triggerType) {
+    const t = String(triggerType || "");
+    if (t === "birthday" || t === "anniversary" || t === "birthday_heads_up" || t === "holiday" || t === "campaign") return 1;
+    if (t === "life_event") return 2;
+    if (t === "group") return 3;
+    return 4;
+  }
+
+  function demoFilterOneCardPerContact(items) {
+    const open = items.filter((i) => i.status === "pending" || i.status === "opened");
+    const bestByCid = {};
+    open.forEach((it) => {
+      const cid = String(it.contact_id || "");
+      const prev = bestByCid[cid];
+      if (!prev) {
+        bestByCid[cid] = it;
+        return;
+      }
+      const rNew = demoOutreachRank(it.trigger_type);
+      const rOld = demoOutreachRank(prev.trigger_type);
+      if (rNew < rOld) {
+        bestByCid[cid] = it;
+      } else if (rNew === rOld && it.status === "opened" && prev.status !== "opened") {
+        bestByCid[cid] = it;
+      }
+    });
+    return open.filter((it) => bestByCid[String(it.contact_id || "")] === it);
+  }
+
   async function demoCall(action, payload) {
     const p = payload || {};
     if (action === "today.get") {
+      const visibleToday = demoFilterOneCardPerContact(DEMO_STATE.items);
       return {
-        items: DEMO_STATE.items.filter((i) => i.status === "pending" || i.status === "opened"),
+        items: visibleToday,
         summary: {
-          due_today_count: DEMO_STATE.items.filter((i) => i.status === "pending" || i.status === "opened").length,
+          due_today_count: visibleToday.length,
           last_mac_sync_at: DEMO_STATE.config.last_mac_sync_at,
           last_gmail_sync_at: DEMO_STATE.config.last_gmail_sync_at,
           mac_sync_stale: false,
@@ -210,6 +278,7 @@
         recent_context: [],
         notes: (DEMO_STATE.notes[c.contact_id] || []).slice(),
         suggestions: (DEMO_STATE.suggestions[c.contact_id] || []).slice(),
+        life_events: DEMO_STATE.life_events.filter((e) => e.contact_id === c.contact_id && e.status === 'active'),
         tags: DEMO_STATE.tags.slice()
       };
     }
@@ -467,7 +536,15 @@
       const excludeSet = new Set(Array.isArray(p.exclude_ids) ? p.exclude_ids : []);
       const includeList = Array.isArray(p.include_ids) ? p.include_ids : [];
       const targetIds = page.map((m) => m.contact_id).filter((id) => !excludeSet.has(id));
-      includeList.forEach((id) => { if (!excludeSet.has(id) && !targetIds.includes(id)) targetIds.push(id); });
+      includeList.forEach((id) => {
+        if (!excludeSet.has(id) && !targetIds.includes(id)) targetIds.push(id);
+        // DF-2 / CRM-QA-v5-02: add-back supersedes only unedited pending overdue
+        DEMO_STATE.items.forEach((it) => {
+          if (it.contact_id === id && it.trigger_type === "overdue" && it.status === "pending" && it.draft_source !== "manual") {
+            it.status = "superseded";
+          }
+        });
+      });
       const nudgeId = "G-demo" + String(Date.now()).slice(-4);
       const nudge = { nudge_id: nudgeId, tag: catalogTag, reason, reason_text: reasonText, created_on: "2027-01-01", expires_on: "2027-01-04", status: "open" };
       DEMO_STATE.group_nudges[nudgeId] = nudge;
@@ -511,6 +588,67 @@
       });
       if (DEMO_STATE.group_nudges[p.nudge_id]) DEMO_STATE.group_nudges[p.nudge_id].status = "done";
       return { nudge_id: p.nudge_id, status: "done", closed_count: closed };
+    }
+
+
+    if (action === "life.list") {
+      const list = DEMO_STATE.life_events.filter((e) => (!p.contact_id || e.contact_id === p.contact_id) && (p.include_closed || e.status === "active"));
+      return { events: list };
+    }
+    if (action === "life.save") {
+      const kind = String(p.kind || "custom").toLowerCase();
+      const label = String(p.label || "").trim();
+      if (!label) throw new CrmApiError("VALIDATION", "label is required");
+      const eventDate = String(p.event_date || "2027-01-01");
+      const offsets = Array.isArray(p.checkin_offsets) && p.checkin_offsets.length ? p.checkin_offsets : ["1mo", "3mo"];
+      const tone = p.tone || ((kind === "illness" || kind === "loss") ? "gentle" : "normal");
+      const nextDate = (typeof offsets[0] === "object" && offsets[0].date) ? offsets[0].date : (/^\d{4}-\d{2}-\d{2}$/.test(String(offsets[0])) ? String(offsets[0]) : eventDate);
+      if (p.event_id) {
+        const ex = DEMO_STATE.life_events.find((e) => e.event_id === p.event_id);
+        if (!ex) throw new CrmApiError("NOT_FOUND", "Life event not found");
+        ex.kind = kind; ex.label = label; ex.event_date = eventDate; ex.checkin_offsets = offsets; ex.tone = tone; ex.next_checkin_on = nextDate;
+        return { event: Object.assign({}, ex), created: false };
+      }
+      const ev = {
+        event_id: "E-demo-" + String(Date.now()).slice(-4),
+        contact_id: p.contact_id,
+        kind, label, event_date: eventDate,
+        checkin_offsets: offsets,
+        next_checkin_on: nextDate,
+        checkin_n: 1,
+        status: "active",
+        source_note_id: p.source_note_id || "",
+        tone
+      };
+      DEMO_STATE.life_events.push(ev);
+      return { event: Object.assign({}, ev), created: true };
+    }
+    if (action === "life.done") {
+      const it = p.queue_id ? DEMO_STATE.items.find((x) => x.queue_id === p.queue_id) : null;
+      if (it) it.status = "sent";
+      const evId = p.event_id || (it && it.event_id);
+      const ev = DEMO_STATE.life_events.find((e) => e.event_id === evId);
+      if (ev) {
+        ev.checkin_n = (ev.checkin_n || 1) + 1;
+        if (ev.schedule && ev.checkin_n <= ev.schedule.length) {
+          ev.next_checkin_on = ev.schedule[ev.checkin_n - 1].date;
+        } else {
+          ev.status = "done";
+          ev.next_checkin_on = "";
+        }
+      }
+      return { queue_id: it ? it.queue_id : "", event: ev || null, status: "sent" };
+    }
+    if (action === "life.snooze") {
+      const it = DEMO_STATE.items.find((x) => x.queue_id === p.queue_id);
+      if (it) it.status = "snoozed";
+      return { queue_id: p.queue_id, status: "snoozed", snoozed_until: p.period === "1m" ? "2027-02-01" : "2027-01-08" };
+    }
+    if (action === "life.end") {
+      const ev = DEMO_STATE.life_events.find((e) => e.event_id === p.event_id);
+      if (ev) { ev.status = "ended"; ev.next_checkin_on = ""; }
+      DEMO_STATE.items.forEach((it) => { if (it.event_id === p.event_id && (it.status === "pending" || it.status === "opened")) it.status = "dismissed"; });
+      return { event_id: p.event_id, status: "ended" };
     }
 
     if (action === "config.get") return { config: DEMO_STATE.config };
