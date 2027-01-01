@@ -21,14 +21,15 @@ var CRM_TABS = {
   RecentContext: ['context_id','contact_id','channel','direction','timestamp_iso','snippet','subject','source_key','updated_at'],
   ContactNotes: ['note_id','contact_id','noted_on','note_text','created_at'],
   ContactNotesArchive: ['note_id','contact_id','noted_on','note_text','created_at','archived_at'],
-  NoteSuggestions: ['suggestion_id','contact_id','fact_text','field_hint','source','source_date','status','created_at','resolved_at'],
+  NoteSuggestions: ['suggestion_id','contact_id','fact_text','field_hint','source','source_date','status','created_at','resolved_at','event_type','event_date','checkin_offsets','source_ref','dedupe_key'],
   TagCatalog: ['tag_name','created_at'],
   GroupNudges: ['nudge_id','tag','reason','reason_text','template_text','trigger','created_on','expires_on','dedupe_key','status','created_at','updated_at'],
   LifeEvents: ['event_id','contact_id','kind','label','event_date','checkin_offsets','next_checkin_on','checkin_n','status','source_note_id','created_at','updated_at','tone','source_suggestion_id']
 };
 
 var DEFAULT_CONTACT_TAGS = ['BYU football', 'Church', 'College', 'Work', 'Family', 'Neighbor'];
-var VALID_SUGGESTION_HINTS = ['spouse_name', 'kids', 'how_we_know', 'notes', 'tags', ''];
+var VALID_SUGGESTION_HINTS = ['spouse_name', 'kids', 'how_we_know', 'notes', 'tags', 'life_event', ''];
+var LIFE_SUGGESTIONS_MAX_PER_DAY = 5;
 var VALID_SUGGESTION_STATUS = ['pending', 'accepted', 'dismissed'];
 
 var VALID_TIERS = ['Inner Circle', 'Close Friends & Family', 'Professional Network', 'Occasional'];

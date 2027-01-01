@@ -30,7 +30,7 @@
     tab: "today", // today | contacts | log | settings
     authError: "",
     authBusy: false,
-    today: { items: [], summary: {}, upcoming_dates: [], tags: [], group_nudges: {}, tag: "", loading: false, loaded: false, error: "" },
+    today: { items: [], summary: {}, upcoming_dates: [], tags: [], group_nudges: {}, pending_life_suggestions: [], tag: "", loading: false, loaded: false, error: "" },
     expandedGroupNudges: {},
     inlineTierQueueId: null,
     openNoteContactId: null,
@@ -47,7 +47,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v5.1";
+  const BUILD_VERSION = "v5.2";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -82,7 +82,7 @@
   function shortSyncTime(iso) {
     if (!iso) return "not synced";
     const s = String(iso);
-    const m = /^d{4}-(d{2}-d{2})T(d{2}:d{2})/.exec(s);
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(s);
     if (m) return m[1] + " " + m[2];
     return s.slice(0, 16).replace("T", " ");
   }
@@ -595,6 +595,7 @@
       state.today.upcoming_dates = Array.isArray(data.upcoming_dates) ? data.upcoming_dates : [];
       if (Array.isArray(data.tags) && data.tags.length) state.today.tags = data.tags;
       state.today.group_nudges = (data.group_nudges && typeof data.group_nudges === "object") ? data.group_nudges : {};
+      state.today.pending_life_suggestions = Array.isArray(data.pending_life_suggestions) ? data.pending_life_suggestions : [];
       state.today.loaded = true;
       state.today.loading = false;
       API.setTodayCache(data);
@@ -730,7 +731,11 @@
         (state.tab === "today"
           ? '<div class="header-meta">' +
               '<span class="sync-pill tabular' + (macStale ? " is-warn" : "") + '">' +
-                esc(countLabel + " · " + macText + " · " + gmailText) +
+                '<span class="sync-chunk">' + esc(countLabel) + "</span>" +
+                '<span class="sync-sep" aria-hidden="true">·</span>' +
+                '<span class="sync-chunk">' + esc(macText) + "</span>" +
+                '<span class="sync-sep" aria-hidden="true">·</span>' +
+                '<span class="sync-chunk">' + esc(gmailText) + "</span>" +
               "</span>" +
             "</div>"
           : "") +
@@ -892,8 +897,40 @@
     );
   }
 
+
+  function renderTodayLifeSuggestions() {
+    const list = Array.isArray(state.today.pending_life_suggestions) ? state.today.pending_life_suggestions : [];
+    if (!list.length) return "";
+    const rows = list.map((s) => {
+      const kindMap = { mission: "Mission", baby: "New baby", job: "New job", move: "Move", illness: "Illness", loss: "Loss", wedding: "Wedding", promise: "Promise", custom: "Life event" };
+      const kindLabel = kindMap[String(s.event_type || "").toLowerCase()] || s.event_type || "Life event";
+      return (
+        '<div class="life-suggestion-row" data-life-sug-id="' + esc(s.suggestion_id) + '">' +
+          '<div class="life-suggestion-meta">' +
+            '<span class="life-suggestion-badge">🌱 ' + esc(kindLabel) + "</span>" +
+            "<strong>" + esc(s.contact_name || s.contact_id) + "</strong>" +
+            (s.event_date ? "<span>· " + esc(s.event_date) + "</span>" : "") +
+          "</div>" +
+          '<p class="life-suggestion-text">' + esc(s.fact_text) + "</p>" +
+          '<div class="life-suggestion-actions">' +
+            '<button type="button" class="btn btn-primary" data-action="life-sug-accept" data-sid="' + esc(s.suggestion_id) + '">Accept</button>' +
+            '<button type="button" class="btn btn-outline" data-action="life-sug-dismiss" data-sid="' + esc(s.suggestion_id) + '">Dismiss</button>' +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+    return (
+      '<section class="life-suggestions-card" aria-label="Suggested life events">' +
+        '<div class="life-suggestions-header">' +
+          '<h2 class="life-suggestions-title">Suggested life events (' + list.length + ")</h2>" +
+        "</div>" +
+        rows +
+      "</section>"
+    );
+  }
+
   function renderTodayTab() {
-    let html = renderUpcomingDatesStrip();
+    let html = renderTodayLifeSuggestions() + renderUpcomingDatesStrip();
     if (state.today.error) {
       html += '<div class="error-banner" role="alert">' + esc(state.today.error) + "</div>";
     }
@@ -2242,6 +2279,11 @@
       body.querySelectorAll("[data-accept-suggestion]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const sid = btn.getAttribute("data-accept-suggestion");
+          const sugObj = suggestions.find((x) => x.suggestion_id === sid);
+          if (sugObj && sugObj.field_hint === "life_event") {
+            openLifeEventSheet(c, { suggestion: sugObj });
+            return;
+          }
           btn.disabled = true;
           try {
             await runActionWithStatus(() => API.call("suggestion.accept", { suggestion_id: sid }));
@@ -2445,9 +2487,10 @@
     const o = opts || {};
     const existing = o.event || null;
     const note = o.note || null;
-    const startKind = existing ? existing.kind : "mission";
-    const startDate = existing ? existing.event_date : ((note && note.noted_on) ? String(note.noted_on).slice(0, 10) : denverYmd(new Date()));
-    const startLabel = existing ? existing.label : ((note && note.note_text) ? String(note.note_text).slice(0, 120) : "");
+    const suggestion = o.suggestion || null;
+    const startKind = existing ? existing.kind : (suggestion && suggestion.event_type ? suggestion.event_type : "mission");
+    const startDate = existing ? existing.event_date : (suggestion && suggestion.event_date ? String(suggestion.event_date).slice(0, 10) : ((note && note.noted_on) ? String(note.noted_on).slice(0, 10) : denverYmd(new Date())));
+    const startLabel = existing ? existing.label : (suggestion && suggestion.fact_text ? String(suggestion.fact_text).slice(0, 120) : ((note && note.note_text) ? String(note.note_text).slice(0, 120) : ""));
     let missionaryType = "elder";
 
     let checkins = existing && Array.isArray(existing.schedule) && existing.schedule.length
@@ -2588,7 +2631,8 @@
             event_date: dateInp.value,
             missionary_type: missionaryType,
             checkin_offsets: offsetsPayload,
-            source_note_id: note ? note.note_id : (existing ? existing.source_note_id : "")
+            source_note_id: note ? note.note_id : (existing ? existing.source_note_id : ""),
+            suggestion_id: suggestion ? suggestion.suggestion_id : ""
           }));
           closeModal();
           showToast(existing ? "Life event updated ✓" : "Life event saved ✓");
@@ -3185,6 +3229,25 @@
           handleQueueResolution("life.snooze", { queue_id: qid, period: "1w" }, "Snoozed 1 week", true);
         } else if (act === "life-snooze-1m") {
           handleQueueResolution("life.snooze", { queue_id: qid, period: "1m" }, "Snoozed 1 month", true);
+        } else if (act === "life-sug-accept") {
+          const sid = el.getAttribute("data-sid") || "";
+          const sug = (state.today.pending_life_suggestions || []).find((x) => x.suggestion_id === sid);
+          if (sug) {
+            openLifeEventSheet({ contact_id: sug.contact_id, name: sug.contact_name || sug.contact_id }, { suggestion: sug });
+          }
+        } else if (act === "life-sug-dismiss") {
+          const sid = el.getAttribute("data-sid") || "";
+          el.disabled = true;
+          runActionWithStatus(() => API.call("suggestion.dismiss", { suggestion_id: sid }))
+            .then(() => {
+              state.today.pending_life_suggestions = (state.today.pending_life_suggestions || []).filter((x) => x.suggestion_id !== sid);
+              showToast("Suggestion dismissed");
+              render();
+            })
+            .catch((err) => {
+              el.disabled = false;
+              showToast((err && err.message) || "Could not dismiss suggestion");
+            });
         } else if (act === "life-end") {
           const evId = el.getAttribute("data-event-id") || "";
           handleQueueResolution("life.end", { queue_id: qid, event_id: evId }, "Life event ended", true);
