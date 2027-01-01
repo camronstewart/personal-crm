@@ -36,7 +36,7 @@
         spouse_kids: "Sam and Riley (8)", spouse_name: "Sam", kids: "Riley (8)",
         how_we_know: "College roommate", tags: ["College", "BYU football"],
         context_note: "College roommate · loves hiking",
-        pending_suggestions: 1,
+        pending_suggestions: 2,
         holiday_override: "", muted: false, snoozed_until: "",
         last_touched_at: "2026-11-10T10:00:00-07:00", last_touched_channel: "imessage",
         days_since: 44, overdue: true
@@ -157,7 +157,7 @@
         queue_id: "Q-demo-life", contact_id: "P-003", name: "EXAMPLE Casey Morgan",
         trigger_type: "life_event", badge: "🌱 Follow-up", due_date: "2027-01-01",
         days_overdue: 0, channel: "iMessage", phone_e164: "+18015550103", email: "casey@example.com",
-        draft_text: "Hey Casey, cannot believe it has been 3 months already for EXAMPLE Josh mission to Brazil. How is it going?",
+        draft_text: "Hey Casey, can't believe it's been 3 months since Josh left for Brazil. How's it going out there?",
         draft_subject: "", status: "pending", draft_source: "template", event_id: "E-demo0001",
         life_event: {
           event_id: "E-demo0001", kind: "mission", label: "EXAMPLE Josh mission to Brazil",
@@ -196,7 +196,8 @@
     },
     suggestions: {
       "P-001": [
-        { suggestion_id: "S-demo1", contact_id: "P-001", fact_text: "Sam started a new job downtown", field_hint: "notes", source: "iMessage", source_date: "2026-12-18", status: "pending", created_at: "2026-12-18T18:00:00-07:00" }
+        { suggestion_id: "S-demo1", contact_id: "P-001", fact_text: "EXAMPLE Sam started a new job downtown", field_hint: "notes", source: "iMessage", source_date: "2026-12-18", status: "pending", created_at: "2026-12-18T18:00:00-07:00" },
+        { suggestion_id: "S-demo-life-1", contact_id: "P-001", fact_text: "EXAMPLE Sam started a new job at Wasatch Tech", field_hint: "life_event", event_type: "job", event_date: "2027-01-01", checkin_offsets: ["2w", "3mo"], source: "iMessage", source_date: "2026-12-30", source_ref: "context:C-demo1", dedupe_key: "p-001|job|2027-01-01", status: "pending", created_at: "2027-01-01T07:00:00-07:00" }
       ]
     },
     tags: ["BYU football", "Church", "College", "Work", "Family", "Neighbor"],
@@ -252,7 +253,16 @@
         },
         upcoming_dates: DEMO_STATE.upcoming_dates.slice(),
         tags: DEMO_STATE.tags.slice(),
-        group_nudges: Object.assign({}, DEMO_STATE.group_nudges)
+        group_nudges: Object.assign({}, DEMO_STATE.group_nudges),
+        pending_life_suggestions: Object.keys(DEMO_STATE.suggestions || {}).reduce((acc, cid) => {
+          const ct = DEMO_STATE.contacts.find((x) => x.contact_id === cid);
+          (DEMO_STATE.suggestions[cid] || []).forEach((s) => {
+            if (s.field_hint === "life_event") {
+              acc.push(Object.assign({}, s, { contact_name: ct ? ct.name : "" }));
+            }
+          });
+          return acc;
+        }, [])
       };
     }
     if (action === "contacts.list") {
@@ -397,6 +407,25 @@
         if (hit) { found = hit; cid = id; }
       });
       if (!found) throw new CrmApiError("NOT_FOUND", "Suggestion not found");
+      if (action === "suggestion.accept" && found.field_hint === "life_event") {
+        return {
+          suggestion_id: found.suggestion_id,
+          contact_id: cid,
+          status: "pending",
+          requires_form_save: true,
+          prefill: {
+            suggestion_id: found.suggestion_id,
+            contact_id: cid,
+            kind: found.event_type || "custom",
+            label: found.fact_text || "",
+            event_date: found.event_date || "2027-01-01",
+            checkin_offsets: Array.isArray(found.checkin_offsets) ? found.checkin_offsets : [],
+            source_ref: found.source_ref || "",
+            source: found.source || "",
+            source_date: found.source_date || ""
+          }
+        };
+      }
       DEMO_STATE.suggestions[cid] = (DEMO_STATE.suggestions[cid] || []).filter((s) => s.suggestion_id !== p.suggestion_id);
       const contact = DEMO_STATE.contacts.find((x) => x.contact_id === cid);
       if (contact) contact.pending_suggestions = (DEMO_STATE.suggestions[cid] || []).length;
@@ -621,6 +650,11 @@
         tone
       };
       DEMO_STATE.life_events.push(ev);
+      if (p.suggestion_id) {
+        DEMO_STATE.suggestions[ev.contact_id] = (DEMO_STATE.suggestions[ev.contact_id] || []).filter((s) => s.suggestion_id !== p.suggestion_id);
+        const ct = DEMO_STATE.contacts.find((x) => x.contact_id === ev.contact_id);
+        if (ct) ct.pending_suggestions = (DEMO_STATE.suggestions[ev.contact_id] || []).length;
+      }
       return { event: Object.assign({}, ev), created: true };
     }
     if (action === "life.done") {

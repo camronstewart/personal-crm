@@ -230,6 +230,10 @@ function readPendingSuggestions_(ss, contactId) {
     return String(b.created_at || '').localeCompare(String(a.created_at || ''));
   });
   return rows.map(function(s) {
+    var offsets = [];
+    if (s.checkin_offsets) {
+      try { offsets = JSON.parse(String(s.checkin_offsets)); } catch (e) { offsets = []; }
+    }
     return {
       suggestion_id: String(s.suggestion_id || ''),
       contact_id: String(s.contact_id || ''),
@@ -238,7 +242,12 @@ function readPendingSuggestions_(ss, contactId) {
       source: String(s.source || ''),
       source_date: String(s.source_date || ''),
       status: 'pending',
-      created_at: String(s.created_at || '')
+      created_at: String(s.created_at || ''),
+      event_type: String(s.event_type || ''),
+      event_date: String(s.event_date || ''),
+      checkin_offsets: Array.isArray(offsets) ? offsets : [],
+      source_ref: String(s.source_ref || ''),
+      dedupe_key: String(s.dedupe_key || '')
     };
   });
 }
@@ -386,6 +395,7 @@ function handleTagsList_(ss) {
 
 function handleSuggestionPush_(ss, actor, req) {
   ensureNotesSchema_(ss);
+  ensureV5Schema_(ss);
   var items = Array.isArray(req.items) ? req.items : (Array.isArray(req.suggestions) ? req.suggestions : []);
   if (items.length === 0 && (req.contact_id || req.fact_text || req.fact)) {
     items = [req];
@@ -397,17 +407,44 @@ function handleSuggestionPush_(ss, actor, req) {
   var byId = {};
   for (var i = 0; i < contacts.length; i++) byId[String(contacts[i].contact_id)] = contacts[i];
 
+  var now = nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var nowIso = formatIsoMt_(now);
+
   var existing = readTable_(ss, 'NoteSuggestions', 0);
   var pendingKeys = {};
   var pendingCount = {};
+  var allLifeDedupeKeys = {};
+  var todayLifeCount = 0;
+
   for (var e = 0; e < existing.length; e++) {
-    if (String(existing[e].status || 'pending') !== 'pending') continue;
-    var ek = String(existing[e].contact_id) + '|' + String(existing[e].fact_text || '').trim().toLowerCase();
+    var ex = existing[e];
+    var exHint = String(ex.field_hint || '');
+    var exStatus = String(ex.status || 'pending');
+    if (exHint === 'life_event') {
+      var exDk = String(ex.dedupe_key || '').trim().toLowerCase();
+      if (!exDk && ex.contact_id && ex.event_type && ex.event_date) {
+        exDk = (String(ex.contact_id) + '|' + String(ex.event_type) + '|' + String(ex.event_date)).toLowerCase();
+      }
+      if (exDk) allLifeDedupeKeys[exDk] = true;
+      if (String(ex.created_at || '').slice(0, 10) === todayYmd) {
+        todayLifeCount++;
+      }
+    }
+    if (exStatus !== 'pending') continue;
+    var ek = String(ex.contact_id) + '|' + String(ex.fact_text || '').trim().toLowerCase();
     pendingKeys[ek] = true;
-    pendingCount[existing[e].contact_id] = (pendingCount[existing[e].contact_id] || 0) + 1;
+    pendingCount[ex.contact_id] = (pendingCount[ex.contact_id] || 0) + 1;
   }
 
-  var nowIso = formatIsoMt_(nowDate_());
+  var existingLifeKeys = {};
+  var lifeRows = readLifeEventsSafe_(ss);
+  for (var li = 0; li < lifeRows.length; li++) {
+    var lr = lifeRows[li];
+    var ldk = (String(lr.contact_id || '') + '|' + String(lr.kind || '') + '|' + String(lr.event_date || '')).toLowerCase();
+    if (lr.contact_id && lr.kind && lr.event_date) existingLifeKeys[ldk] = true;
+  }
+
   var accepted = [];
   var skipped = [];
   var toAppend = [];
@@ -425,19 +462,72 @@ function handleSuggestionPush_(ss, actor, req) {
       skipped.push({ index: j, contact_id: cid, reason: 'missing_fact' });
       continue;
     }
-    var key = cid + '|' + fact.toLowerCase();
-    if (pendingKeys[key]) {
-      skipped.push({ index: j, contact_id: cid, reason: 'duplicate' });
-      continue;
-    }
-    if ((pendingCount[cid] || 0) >= SUGGESTIONS_MAX_PENDING_PER_CONTACT) {
-      skipped.push({ index: j, contact_id: cid, reason: 'pending_limit' });
-      continue;
-    }
-    var hint = String(it.field_hint || it.field || '').trim();
-    if (VALID_SUGGESTION_HINTS.indexOf(hint) === -1) hint = '';
+
+    var rawHint = String(it.field_hint || it.field || '').trim();
+    var isLife = rawHint === 'life_event';
+    var hint = VALID_SUGGESTION_HINTS.indexOf(rawHint) !== -1 ? rawHint : '';
     var source = String(it.source || 'bot').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'bot';
     var sourceDate = String(it.source_date || it.date || '').trim().slice(0, 10);
+    var sourceRef = String(it.source_ref || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+
+    var eventType = '';
+    var eventDate = '';
+    var offsetsJson = '';
+    var dedupeKey = '';
+
+    if (isLife) {
+      eventType = String(it.event_type || it.kind || '').trim().toLowerCase();
+      if (VALID_LIFE_EVENT_KINDS.indexOf(eventType) === -1) {
+        skipped.push({ index: j, contact_id: cid, reason: 'invalid_event_type' });
+        continue;
+      }
+      var rawEvDate = String(it.event_date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawEvDate)) {
+        skipped.push({ index: j, contact_id: cid, reason: 'invalid_event_date' });
+        continue;
+      }
+      try {
+        eventDate = normalizeYmdStrict_(rawEvDate, 'event_date');
+      } catch (eDate) {
+        skipped.push({ index: j, contact_id: cid, reason: 'invalid_event_date' });
+        continue;
+      }
+      var parsedOffsets;
+      try {
+        parsedOffsets = (it.checkin_offsets !== undefined && it.checkin_offsets !== null && it.checkin_offsets !== '')
+          ? parseOffsetsInput_(it.checkin_offsets, eventType)
+          : defaultLifeOffsets_(eventType, '');
+      } catch (eOff) {
+        skipped.push({ index: j, contact_id: cid, reason: 'invalid_checkin_offsets' });
+        continue;
+      }
+      offsetsJson = JSON.stringify(parsedOffsets);
+      dedupeKey = (cid + '|' + eventType + '|' + eventDate).toLowerCase();
+
+      if (allLifeDedupeKeys[dedupeKey]) {
+        skipped.push({ index: j, contact_id: cid, reason: 'duplicate_life_event' });
+        continue;
+      }
+      if (existingLifeKeys[dedupeKey]) {
+        skipped.push({ index: j, contact_id: cid, reason: 'existing_life_event' });
+        continue;
+      }
+      if (todayLifeCount >= LIFE_SUGGESTIONS_MAX_PER_DAY) {
+        skipped.push({ index: j, contact_id: cid, reason: 'daily_cap' });
+        continue;
+      }
+    } else {
+      var key = cid + '|' + fact.toLowerCase();
+      if (pendingKeys[key]) {
+        skipped.push({ index: j, contact_id: cid, reason: 'duplicate' });
+        continue;
+      }
+      if ((pendingCount[cid] || 0) >= SUGGESTIONS_MAX_PENDING_PER_CONTACT) {
+        skipped.push({ index: j, contact_id: cid, reason: 'pending_limit' });
+        continue;
+      }
+    }
+
     var row = {
       suggestion_id: genSuggestionId_(),
       contact_id: cid,
@@ -447,18 +537,35 @@ function handleSuggestionPush_(ss, actor, req) {
       source_date: sourceDate,
       status: 'pending',
       created_at: nowIso,
-      resolved_at: ''
+      resolved_at: '',
+      event_type: eventType,
+      event_date: eventDate,
+      checkin_offsets: offsetsJson,
+      source_ref: sourceRef,
+      dedupe_key: dedupeKey
     };
     toAppend.push(rowToArray_('NoteSuggestions', row));
-    pendingKeys[key] = true;
-    pendingCount[cid] = (pendingCount[cid] || 0) + 1;
-    accepted.push({ suggestion_id: row.suggestion_id, contact_id: cid });
+    if (isLife) {
+      allLifeDedupeKeys[dedupeKey] = true;
+      todayLifeCount++;
+    } else {
+      pendingKeys[cid + '|' + fact.toLowerCase()] = true;
+      pendingCount[cid] = (pendingCount[cid] || 0) + 1;
+    }
+    accepted.push({ suggestion_id: row.suggestion_id, contact_id: cid, field_hint: hint });
   }
 
   if (toAppend.length > 0) {
     appendRowsSafe_(getTab_(ss, 'NoteSuggestions'), toAppend, 1, 0);
   }
-  var res = { inserted: accepted.length, skipped: skipped.length, suggestions: accepted, skipped_items: skipped };
+  var res = {
+    inserted: accepted.length,
+    skipped: skipped.length,
+    suggestions: accepted,
+    skipped_items: skipped,
+    life_suggestions_used_today: todayLifeCount,
+    life_suggestions_daily_cap: LIFE_SUGGESTIONS_MAX_PER_DAY
+  };
   writeAudit_(ss, actor, 'suggestion.push', req.request_id || '', 'suggestion_batch', 'bot', null, { inserted: res.inserted, skipped: res.skipped }, 'ok');
   return res;
 }
@@ -480,6 +587,30 @@ function handleSuggestionAccept_(ss, actor, req) {
   }
   var contact = findContactRow_(ss, sug.contact_id);
   if (!contact) throw makeError_('NOT_FOUND', 'Contact not found: ' + sug.contact_id);
+
+  if (String(sug.field_hint || '') === 'life_event') {
+    var prefOffsets = [];
+    if (sug.checkin_offsets) {
+      try { prefOffsets = JSON.parse(String(sug.checkin_offsets)); } catch (e) { prefOffsets = []; }
+    }
+    return {
+      suggestion_id: sug.suggestion_id,
+      contact_id: sug.contact_id,
+      status: 'pending',
+      requires_form_save: true,
+      prefill: {
+        suggestion_id: sug.suggestion_id,
+        contact_id: sug.contact_id,
+        kind: String(sug.event_type || 'custom'),
+        label: String(sug.fact_text || ''),
+        event_date: String(sug.event_date || ''),
+        checkin_offsets: Array.isArray(prefOffsets) ? prefOffsets : [],
+        source_ref: String(sug.source_ref || ''),
+        source: String(sug.source || ''),
+        source_date: String(sug.source_date || '')
+      }
+    };
+  }
 
   var changed = applyAcceptedSuggestion_(ss, contact, sug);
   var note = appendContactNoteRow_(ss, contact.contact_id, sug.fact_text, formatDateMt_(nowDate_()));

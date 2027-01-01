@@ -32,6 +32,25 @@ function ensureV5Schema_(ss) {
       throw makeError_('SCHEMA', 'Header mismatch on DraftQueue col ' + colIdx + ': expected ' + colName + ', got ' + cur);
     }
   }
+  // Phase C: append life-event suggestion columns to NoteSuggestions
+  var nsSh = ss.getSheetByName('NoteSuggestions');
+  if (nsSh) {
+    var nsCols = ['event_type', 'event_date', 'checkin_offsets', 'source_ref', 'dedupe_key'];
+    for (var j = 0; j < nsCols.length; j++) {
+      var nName = nsCols[j];
+      var nIdx = CRM_TABS.NoteSuggestions.indexOf(nName) + 1;
+      if (nIdx <= 0) continue;
+      if (nsSh.getMaxColumns() < nIdx) {
+        nsSh.insertColumnsAfter(nsSh.getMaxColumns(), nIdx - nsSh.getMaxColumns());
+      }
+      var curNs = String(nsSh.getRange(1, nIdx).getValue() || '').trim();
+      if (!curNs) {
+        nsSh.getRange(1, nIdx).setValue(nName);
+      } else if (curNs !== nName) {
+        throw makeError_('SCHEMA', 'Header mismatch on NoteSuggestions col ' + nIdx + ': expected ' + nName + ', got ' + curNs);
+      }
+    }
+  }
 }
 
 /**

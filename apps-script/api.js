@@ -5,7 +5,7 @@
 var ROLE_ACTIONS = {
   public: ['auth.pair', 'auth.code'],
   sync: ['sync.lookup', 'sync.push_touches', 'sync.push_context', 'sync.push_dates', 'sync.report', 'shortlist.push'],
-  draftbot: ['draft.pull', 'draft.propose', 'draft.queue_dates', 'suggestion.push'],
+  draftbot: ['draft.pull', 'draft.propose', 'draft.queue_dates', 'suggestion.push', 'life.extract_pull'],
   camron: [
     'auth.devices', 'auth.revoke', 'today.get',
     'queue.opened', 'queue.mark_sent', 'queue.snooze', 'queue.dismiss',
@@ -22,7 +22,7 @@ var ROLE_ACTIONS = {
 var READ_ONLY_ACTIONS = {
   'auth.devices': true, 'today.get': true, 'contacts.list': true, 'contact.get': true,
   'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true,
-  'tags.list': true, 'group.preview': true, 'life.list': true
+  'tags.list': true, 'group.preview': true, 'life.list': true, 'life.extract_pull': true
 };
 
 function jsonResponse_(obj) {
@@ -30,7 +30,7 @@ function jsonResponse_(obj) {
 }
 
 function doGet() {
-  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 6, tz: CRM_TZ } });
+  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 7, tz: CRM_TZ } });
 }
 
 function doPost(e) {
@@ -155,6 +155,7 @@ function executeAction_(ss, auth, action, req) {
     case 'life.snooze': return handleLifeSnooze_(ss, auth.actor, req);
     case 'life.end': return handleLifeEnd_(ss, auth.actor, req);
     case 'life.list': return handleLifeList_(ss, req);
+    case 'life.extract_pull': return handleLifeExtractPull_(ss, req);
     default: throw makeError_('VALIDATION', 'Unknown action: ' + action);
   }
 }

@@ -232,24 +232,63 @@ function buildLifeEventReasonLine_(ev, contact, checkinN) {
 }
 
 var GENTLE_LOSS_TEMPLATES = [
-  'Hey {first}, I have been thinking about you and {label}. No need to reply, just wanted you to know I care.',
-  'Thinking of you today, {first}, especially with {label}. Wishing you and your family peace and comfort.',
-  'Hey {first}, you have been on my mind with {label}. Just wanted to check in gently and let you know I am here.',
-  'Just a quiet note to say I am thinking of you, {first}, with {label}. Hope you are feeling supported today.',
-  'Hey {first}, sending love to you and your family as you navigate {label}. Always here if you want to talk or just sit.'
+  '{greet} been thinking about you since {subject}. No need to reply, just wanted you to know I care.',
+  'Thinking of you today{comma_first}, especially with {subject}. Wishing you and your family peace and comfort.',
+  '{greet} you\'ve been on my mind since {subject}. Just wanted to check in gently and let you know I\'m here.',
+  'Just a quiet note to say I\'m thinking of you{comma_first} with {subject}. Hope you\'re feeling supported today.',
+  '{greet} sending love to you and your family since {subject}. Always here if you want to talk or just sit.'
 ];
 
 var GENTLE_ILLNESS_TEMPLATES = [
-  'Hey {first}, I have been thinking about you with {label}. How are you holding up today?',
-  'Just checking in gently, {first}, on {label}. No pressure to reply, just hoping things are feeling a little easier.',
-  'Hey {first}, you have been on my mind with {label}. Let me know if there is anything practical I can help with.',
-  'Thinking of you today, {first}, with {label}. Wishing you steady strength and rest.',
-  'Hey {first}, wanted to check in on how things are going with {label}. Here whenever you feel up to chatting.'
+  '{greet} been thinking about you since {subject}. How are you holding up?',
+  '{greet} just checking in on you since {subject}. No need to reply, just hoping today feels a little easier.',
+  '{greet} you\'ve been on my mind with {subject}. Let me know if there\'s anything practical I can help with.',
+  'Thinking of you today{comma_first} with {subject}. Wishing you steady strength and rest.',
+  '{greet} wanted to check in on how you\'re doing with {subject}. Here whenever you feel up to talking.'
 ];
 
+function safeFirstName_(contact) {
+  var raw = String((contact && contact.first_name) || '').trim();
+  if (!raw && contact && contact.name) {
+    raw = String(contact.name).replace(/^EXAMPLE\s+/i, '').trim().split(/\s+/)[0] || '';
+  }
+  raw = raw.replace(/^EXAMPLE\s+/i, '').trim();
+  // Reject blank, raw IDs (P-001, I2, C12), numbers, or placeholder braces
+  if (!raw) return '';
+  if (/^[A-Za-z]-?\d+$/.test(raw) || /^\d+$/.test(raw) || /[{}]/.test(raw)) return '';
+  if (!/[A-Za-z]/.test(raw)) return '';
+  return raw;
+}
+
+function cleanEventSubject_(label) {
+  var s = String(label || '').replace(/^EXAMPLE\s+/i, '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+  return s || 'everything going on';
+}
+
+function parseMissionLabel_(subject) {
+  // Matches "Josh mission to Brazil" or "Josh left on his mission to Brazil" or "Sarah's mission to Peru"
+  var m = /^(.+?)(?:'s)?\s+(?:left\s+on\s+(?:his|her|their)\s+)?mission\s+(?:to|in)\s+(.+)$/i.exec(subject);
+  if (m) return { person: m[1].trim(), place: m[2].trim() };
+  var m2 = /^(.+?)(?:'s)?\s+mission$/i.exec(subject);
+  if (m2) return { person: m2[1].trim(), place: '' };
+  return { person: '', place: '' };
+}
+
+function normalizeSubjectPhrase_(subject, kind) {
+  var s = cleanEventSubject_(subject);
+  if (kind === 'loss' || kind === 'illness') {
+    if (/^(the|his|her|their|your|my|a|an)\s+/i.test(s)) return s.charAt(0).toLowerCase() + s.slice(1);
+    if (/^(passing|loss|surgery|hospital|recovery|diagnosis|chemo|treatment)/i.test(s)) return 'the ' + s.charAt(0).toLowerCase() + s.slice(1);
+  }
+  return s;
+}
+
 function buildLifeEventDraft_(ev, contact, channel, checkinN) {
-  var first = String((contact && (contact.first_name || contact.name)) || '').trim().split(/\s+/)[0] || 'friend';
-  var label = String(ev.label || 'everything going on').trim();
+  var first = safeFirstName_(contact);
+  var greetHey = first ? ('Hey ' + first + ',') : 'Hey there,';
+  var greetHi = first ? ('Hi ' + first + ',') : 'Hi,';
+  var commaFirst = first ? (', ' + first) : '';
+  var rawLabel = cleanEventSubject_(ev.label || '');
   var kind = String(ev.kind || 'custom').toLowerCase();
   var tone = String(ev.tone || (isGentleLifeKind_(kind) ? 'gentle' : 'normal')).toLowerCase();
   var n = Number(checkinN || ev.checkin_n || 1);
@@ -261,7 +300,11 @@ function buildLifeEventDraft_(ev, contact, channel, checkinN) {
   if (tone === 'gentle' || kind === 'loss' || kind === 'illness') {
     var pool = kind === 'loss' ? GENTLE_LOSS_TEMPLATES : GENTLE_ILLNESS_TEMPLATES;
     var tpl = pool[Math.abs(seed) % pool.length];
-    text = tpl.replace(/\{first\}/g, first).replace(/\{label\}/g, label);
+    var subjPhrase = normalizeSubjectPhrase_(rawLabel, kind);
+    text = tpl
+      .replace(/\{greet\}/g, greetHi)
+      .replace(/\{comma_first\}/g, commaFirst)
+      .replace(/\{subject\}/g, subjPhrase);
     text = stripExclamationMarks_(text);
     subject = 'Thinking of you';
   } else if (kind === 'mission') {
@@ -269,30 +312,49 @@ function buildLifeEventDraft_(ev, contact, channel, checkinN) {
     try { offsets = JSON.parse(String(ev.checkin_offsets || '[]')); } catch (e) {}
     var spec = offsets[n - 1];
     var span = formatOffsetHuman_(spec, kind);
-    text = span === 'homecoming'
-      ? ('Hey ' + first + ', cannot believe it is homecoming time for ' + label + '. How is everything going?')
-      : ('Hey ' + first + ', cannot believe it has been ' + span + ' already for ' + label + '. How is it going?');
+    var parsed = parseMissionLabel_(rawLabel);
+    if (span === 'homecoming') {
+      if (parsed.person && parsed.place) {
+        text = greetHey + ' can\'t believe it\'s homecoming time for ' + parsed.person + ' from ' + parsed.place + '. How\'s the family doing?';
+      } else if (parsed.person) {
+        text = greetHey + ' can\'t believe it\'s homecoming time for ' + parsed.person + '. How\'s the family doing?';
+      } else {
+        text = greetHey + ' can\'t believe it\'s homecoming time already. How\'s everything going?';
+      }
+    } else if (parsed.person && parsed.place) {
+      text = greetHey + ' can\'t believe it\'s been ' + span + ' since ' + parsed.person + ' left for ' + parsed.place + '. How\'s it going out there?';
+    } else if (parsed.person) {
+      text = greetHey + ' can\'t believe it\'s been ' + span + ' since ' + parsed.person + ' left on the mission. How\'s it going?';
+    } else {
+      text = greetHey + ' can\'t believe it\'s been ' + span + ' already with ' + rawLabel + '. How\'s it going?';
+    }
     subject = 'Checking in';
   } else if (kind === 'baby') {
-    text = 'Hey ' + first + ', been thinking about you guys with ' + label + '. How is the little one doing?';
+    var bOffsets = [];
+    try { bOffsets = JSON.parse(String(ev.checkin_offsets || '[]')); } catch (e) {}
+    var bSpan = formatOffsetHuman_(bOffsets[n - 1], kind);
+    text = bSpan === 'first birthday'
+      ? (greetHey + ' can\'t believe it\'s already the first birthday (' + rawLabel + '). How\'s the little one doing?')
+      : (greetHey + ' been thinking about you guys since ' + rawLabel + '. How\'s the little one doing?');
     subject = 'Checking in on the family';
   } else if (kind === 'job') {
-    text = 'Hey ' + first + ', how is ' + label + ' going so far? Would love to hear how you are liking it.';
-    subject = 'How is the new role going?';
+    text = greetHey + ' how\'s ' + rawLabel + ' going so far? Hope you\'re loving it.';
+    subject = 'How\'s the new role going?';
   } else if (kind === 'move') {
-    text = 'Hey ' + first + ', how are you settling in with ' + label + '?';
+    text = greetHey + ' how are you settling in since ' + rawLabel + '? Hope it\'s starting to feel like home.';
     subject = 'Checking in on the move';
   } else if (kind === 'wedding') {
-    text = 'Hey ' + first + ', thinking of you guys with ' + label + '. How has life been?';
+    text = greetHey + ' thinking of you guys since ' + rawLabel + '. How\'s married life been?';
     subject = 'Checking in';
   } else if (kind === 'promise') {
-    text = 'Hey ' + first + ', following up on ' + label + '.';
+    text = greetHey + ' just following up on ' + rawLabel + '.';
     subject = 'Following up';
   } else {
-    text = 'Hey ' + first + ', just wanted to check in on ' + label + '. How are things going?';
+    text = greetHey + ' been thinking of you with ' + rawLabel + '. How have things been?';
     subject = 'Checking in';
   }
 
+  text = text.replace(/[{}]/g, '').replace(/\s{2,}/g, ' ').trim();
   if (tone === 'gentle') {
     text = stripExclamationMarks_(text);
     subject = stripExclamationMarks_(subject);
@@ -442,9 +504,20 @@ function handleLifeSave_(ss, actor, req) {
     created_at: nowIso,
     updated_at: nowIso,
     tone: tone,
-    source_suggestion_id: ''
+    source_suggestion_id: String(r.suggestion_id || '').trim()
   };
   appendRowsSafe_(sh, [rowToArray_('LifeEvents', rec)], 1, 0);
+
+  if (rec.source_suggestion_id) {
+    try {
+      var sugRow = findSuggestionRow_(ss, rec.source_suggestion_id);
+      if (String(sugRow.status || 'pending') === 'pending') {
+        var sugSh = getTab_(ss, 'NoteSuggestions');
+        sugSh.getRange(sugRow._row, 7).setValue('accepted');
+        sugSh.getRange(sugRow._row, 9).setValue(nowIso);
+      }
+    } catch (e) {}
+  }
 
   writeAudit_(ss, actor, 'life.save', r.request_id || '', 'life_event', eventId, null, {
     contact_id: rec.contact_id, kind: kind, label: label, next_checkin_on: rec.next_checkin_on, checkin_n: rec.checkin_n, status: rec.status
@@ -723,4 +796,119 @@ function buildLifeEventQueueRows_(ss, todayYmd, nowIso, contactsById, existingKe
   }
 
   return { rows: toAppend, count: createdCount, openLifeByCid: openLifeByCid };
+}
+
+
+/**
+ * Phase C: draftbot-only endpoint (DRAFT_KEY) returning active contacts with recent notes
+ * (ContactNotes + ContactNotesArchive, last 3 days) or RecentContext (5 snippets + email subjects),
+ * tags, spouse/kids, active life events, and existing life suggestion dedupe keys.
+ * Privacy: NEVER returns phone numbers or email addresses.
+ */
+function handleLifeExtractPull_(ss, req) {
+  var r = req || {};
+  var now = r.override_date ? parseIsoDate_(r.override_date) : nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var cutoffYmd = addDaysYmd_(todayYmd, -3);
+
+  ensureNotesSchema_(ss);
+  ensureV5Schema_(ss);
+
+  var contacts = readTable_(ss, 'Contacts', 0);
+  var contextMap = getRecentContextByContactMap_(ss);
+
+  // Read notes from BOTH ContactNotes and ContactNotesArchive within last 3 days
+  var recentNotesByCid = {};
+  var activeNotes = readTable_(ss, 'ContactNotes', 0);
+  var archivedNotes = ss.getSheetByName('ContactNotesArchive') ? readTable_(ss, 'ContactNotesArchive', 0) : [];
+
+  function collectRecentNote(n, isArchived) {
+    var cid = String(n.contact_id || '');
+    if (!cid || !String(n.note_text || '').trim()) return;
+    var notedOn = String(n.noted_on || '').slice(0, 10);
+    var createdOn = String(n.created_at || '').slice(0, 10);
+    if ((notedOn && notedOn >= cutoffYmd) || (createdOn && createdOn >= cutoffYmd)) {
+      if (!recentNotesByCid[cid]) recentNotesByCid[cid] = [];
+      recentNotesByCid[cid].push({
+        note_id: String(n.note_id || ''),
+        noted_on: notedOn,
+        note_text: String(n.note_text || ''),
+        created_at: String(n.created_at || ''),
+        archived: Boolean(isArchived)
+      });
+    }
+  }
+  for (var i = 0; i < activeNotes.length; i++) collectRecentNote(activeNotes[i], false);
+  for (var a = 0; a < archivedNotes.length; a++) collectRecentNote(archivedNotes[a], true);
+
+  // Active life events per contact
+  var allLife = readLifeEventsSafe_(ss);
+  var activeLifeByCid = {};
+  for (var li = 0; li < allLife.length; li++) {
+    var ev = allLife[li];
+    if (String(ev.status) !== 'active') continue;
+    var lcid = String(ev.contact_id);
+    if (!activeLifeByCid[lcid]) activeLifeByCid[lcid] = [];
+    activeLifeByCid[lcid].push({
+      event_id: String(ev.event_id),
+      kind: String(ev.kind),
+      label: String(ev.label),
+      event_date: String(ev.event_date),
+      next_checkin_on: String(ev.next_checkin_on || '')
+    });
+  }
+
+  // Existing life_event suggestion dedupe keys across ALL statuses + today's count
+  var allSugs = readTable_(ss, 'NoteSuggestions', 0);
+  var sugKeysByCid = {};
+  var todayLifeSugCount = 0;
+  for (var si = 0; si < allSugs.length; si++) {
+    var sg = allSugs[si];
+    if (String(sg.field_hint) !== 'life_event') continue;
+    var scid = String(sg.contact_id || '');
+    if (sg.dedupe_key) {
+      if (!sugKeysByCid[scid]) sugKeysByCid[scid] = [];
+      sugKeysByCid[scid].push(String(sg.dedupe_key));
+    }
+    if (String(sg.created_at || '').slice(0, 10) === todayYmd) {
+      todayLifeSugCount++;
+    }
+  }
+
+  var items = [];
+  for (var ci = 0; ci < contacts.length; ci++) {
+    var c = contacts[ci];
+    if (toBool_(c.archived) || toBool_(c.muted)) continue;
+    var cid = String(c.contact_id);
+    var rNotes = recentNotesByCid[cid] || [];
+    var rCtx = contextMap[cid] || [];
+    if (rNotes.length === 0 && rCtx.length === 0) continue;
+
+    var remember = publicContactRemember_(c);
+    // Privacy: strictly NO phone_raw, phone_e164, alt_phones_e164, email, alt_emails
+    items.push({
+      contact_id: cid,
+      name: String(c.name || ''),
+      first_name: safeFirstName_(c),
+      tier: String(c.tier || ''),
+      spouse_name: remember.spouse_name,
+      kids: remember.kids,
+      spouse_kids: remember.spouse_kids,
+      how_we_know: remember.how_we_know,
+      tags: remember.tags,
+      recent_notes: rNotes,
+      recent_context: rCtx,
+      active_life_events: activeLifeByCid[cid] || [],
+      existing_life_suggestion_keys: sugKeysByCid[cid] || []
+    });
+  }
+
+  return {
+    today_ymd: todayYmd,
+    cutoff_ymd: cutoffYmd,
+    daily_cap: 5,
+    used_today: todayLifeSugCount,
+    remaining_today: Math.max(0, 5 - todayLifeSugCount),
+    contacts: items
+  };
 }

@@ -629,7 +629,25 @@ function handleTodayGet_(ss) {
     summary[String(summaryRows[i].key)] = summaryRows[i].value;
   }
   var upcomingDates = computeUpcomingDates_(contacts, todayYmd, 14);
-  return { items: items, summary: summary, upcoming_dates: upcomingDates, tags: listCatalogTags_(ss), group_nudges: groupNudgesMap };
+  return { items: items, summary: summary, upcoming_dates: upcomingDates, tags: listCatalogTags_(ss), group_nudges: groupNudgesMap, pending_life_suggestions: readPendingSuggestions_(ss).filter(function(s) {
+    return String(s.field_hint) === 'life_event';
+  }).map(function(s) {
+    var ct = contactById[s.contact_id];
+    return {
+      suggestion_id: s.suggestion_id,
+      contact_id: s.contact_id,
+      contact_name: ct ? String(ct.name || '') : '',
+      fact_text: s.fact_text,
+      field_hint: 'life_event',
+      event_type: s.event_type,
+      event_date: s.event_date,
+      checkin_offsets: s.checkin_offsets,
+      source: s.source,
+      source_date: s.source_date,
+      source_ref: s.source_ref,
+      created_at: s.created_at
+    };
+  }) };
 }
 
 /**

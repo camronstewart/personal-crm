@@ -2212,3 +2212,82 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: 13px;
   color: var(--text-muted);
 }
+
+/* Phase C: Today sync line nowrap + AI life-event suggestions */
+.sync-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+.sync-chunk {
+  white-space: nowrap;
+}
+.sync-sep {
+  opacity: 0.55;
+}
+.life-suggestions-card {
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+.life-suggestions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.life-suggestions-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-muted, #57534e);
+  margin: 0;
+}
+.life-suggestion-row {
+  border-top: 1px solid var(--border, #e5e7eb);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.life-suggestion-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+  margin-top: 0;
+}
+.life-suggestion-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  color: var(--text-muted, #57534e);
+}
+.life-suggestion-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.life-suggestion-text {
+  margin: 0 0 8px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.life-suggestion-actions {
+  display: flex;
+  gap: 8px;
+}
+.life-suggestion-actions .btn {
+  min-height: 44px;
+  flex: 1;
+}

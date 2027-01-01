@@ -605,7 +605,7 @@ test('V2-03: gmailsync extracts bounded Gmail snippets into RecentContext with i
   assert.strictEqual(map['P-010'][1].snippet, 'Are you still up for skiing next week?');
 });
 
-test('V2-04: doGet schema_version=6, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
+test('V2-04: doGet schema_version=7, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
   const ss = buildTestSheet();
   const pepper = 'test-pepper';
   const syncKey = 'sync-secret-123';
@@ -623,7 +623,7 @@ test('V2-04: doGet schema_version=6, draft.pull/propose manual protection, today
   // Check schema_version === 2
   const getResp = JSON.parse(ctx.doGet().text);
   assert.strictEqual(getResp.ok, true);
-  assert.strictEqual(getResp.data.schema_version, 6);
+  assert.strictEqual(getResp.data.schema_version, 7);
 
   // Add contact + queue items (one template, one manual)
   ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
@@ -1694,6 +1694,205 @@ test('V5-B6: Synced incoming & outgoing touches NEVER auto-close life_event; tal
   assert.strictEqual(ended.ok, true);
   assert.strictEqual(ended.data.status, 'ended');
   assert.strictEqual(ctx.dispatchApiRequest_({ action: 'life.list', session: sess.session, contact_id: 'P-PROM' }).data.events.length, 0);
+});
+
+
+
+// ── Phase C: AI Life-Event Suggestions + Natural Templates ─────────────────
+
+test('V5-C1: ensureV5Schema_ appends NoteSuggestions Phase C columns idempotently', () => {
+  const { ctx, ss } = makeV5Ctx();
+  ctx.setup();
+  ctx.setup();
+  const nsSh = ss.getSheetByName('NoteSuggestions');
+  const headers = nsSh.getRange(1, 1, 1, 14).getValues()[0];
+  assert.deepStrictEqual(headers.slice(9, 14), ['event_type', 'event_date', 'checkin_offsets', 'source_ref', 'dedupe_key']);
+});
+
+test('V5-C2: life.extract_pull RBAC, archived+active notes, RecentContext, zero phone/email', () => {
+  const { ctx, ss, sess, syncKey, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Sam', first_name: 'Sam', phone_raw: '801-555-0101', phone_e164: '+18015550101', email: 'sam@example.com' });
+  addV5Contact(ctx, ss, { contact_id: 'P-002', name: 'EXAMPLE Alex', first_name: 'Alex', phone_raw: '801-555-0102', phone_e164: '+18015550102', email: 'alex@example.com' });
+
+  // RBAC: Camron session and SYNC_KEY are FORBIDDEN
+  const rCam = ctx.dispatchApiRequest_({ action: 'life.extract_pull', session: sess.session });
+  assert.strictEqual(rCam.ok, false);
+  assert.strictEqual(rCam.error.code, 'FORBIDDEN');
+  const rSync = ctx.dispatchApiRequest_({ action: 'life.extract_pull', key: syncKey });
+  assert.strictEqual(rSync.ok, false);
+  assert.strictEqual(rSync.error.code, 'FORBIDDEN');
+
+  // Add an archived note (within 3 days) for P-001 and RecentContext for P-002
+  const archSh = ss.getSheetByName('ContactNotesArchive');
+  ctx.appendRowsSafe_(archSh, [['N-arch1', 'P-001', '2026-12-30', 'Started new job at Wasatch', '2026-12-30T10:00:00-07:00', '2026-12-31T08:00:00-07:00']], 1, 0);
+  const rcSh = ss.getSheetByName('RecentContext');
+  ctx.appendRowsSafe_(rcSh, [['C-rc1', 'P-002', 'Gmail', 'in', '2026-12-31T09:00:00-07:00', 'Baby arrived Tuesday!', 'Big news']], 1, 0);
+
+  const rBot = ctx.dispatchApiRequest_({ action: 'life.extract_pull', draft_key: draftKey });
+  assert.strictEqual(rBot.ok, true, JSON.stringify(rBot));
+  assert.strictEqual(rBot.data.daily_cap, 5);
+  assert.strictEqual(rBot.data.remaining_today, 5);
+
+  const p1 = rBot.data.contacts.find((c) => c.contact_id === 'P-001');
+  const p2 = rBot.data.contacts.find((c) => c.contact_id === 'P-002');
+  assert.ok(p1, 'P-001 with archived note should be returned');
+  assert.strictEqual(p1.recent_notes.some((n) => n.note_id === 'N-arch1' && n.archived === true), true);
+  assert.ok(p2, 'P-002 with RecentContext should be returned');
+  assert.strictEqual(p2.recent_context.length >= 1, true);
+
+  // Privacy: NO phone or email anywhere in payload
+  const rawJson = JSON.stringify(rBot.data);
+  assert.strictEqual(rawJson.includes('phone_e164'), false);
+  assert.strictEqual(rawJson.includes('phone_raw'), false);
+  assert.strictEqual(rawJson.includes('email'), false);
+  assert.strictEqual(rawJson.includes('+1801'), false);
+  assert.strictEqual(rawJson.includes('@example.com'), false);
+});
+
+test('V5-C3: suggestion.push life_event validation, AC-C2 dedupe across ALL statuses, and 5/day cap', () => {
+  const { ctx, ss, sess, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Sam', first_name: 'Sam' });
+
+  // Invalid event_type and invalid event_date must be rejected (not blanked)
+  const rBad = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    draft_key: draftKey,
+    items: [
+      { contact_id: 'P-001', field_hint: 'life_event', event_type: 'bogus_kind', event_date: '2027-01-01', fact_text: 'Bad kind' },
+      { contact_id: 'P-001', field_hint: 'life_event', event_type: 'job', event_date: 'not-a-date', fact_text: 'Bad date' }
+    ]
+  });
+  assert.strictEqual(rBad.ok, true);
+  assert.strictEqual(rBad.data.inserted, 0);
+  assert.strictEqual(rBad.data.skipped, 2);
+  assert.strictEqual(rBad.data.skipped_items[0].reason, 'invalid_event_type');
+  assert.strictEqual(rBad.data.skipped_items[1].reason, 'invalid_event_date');
+
+  // Push 1 valid life_event, then dismiss it, then push the exact same dedupe_key -> MUST be skipped (AC-C2)
+  const r1 = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    draft_key: draftKey,
+    items: [{
+      contact_id: 'P-001', field_hint: 'life_event', event_type: 'job', event_date: '2027-01-01',
+      fact_text: 'Sam started new job', source: 'iMessage', source_date: '2026-12-30', source_ref: 'context:C-1'
+    }]
+  });
+  assert.strictEqual(r1.ok, true);
+  assert.strictEqual(r1.data.inserted, 1);
+  const sid1 = r1.data.suggestions[0].suggestion_id;
+
+  const rDis = ctx.dispatchApiRequest_({ action: 'suggestion.dismiss', session: sess.session, suggestion_id: sid1 });
+  assert.strictEqual(rDis.ok, true);
+
+  const rDup = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    draft_key: draftKey,
+    items: [{
+      contact_id: 'P-001', field_hint: 'life_event', event_type: 'job', event_date: '2027-01-01',
+      fact_text: 'Sam started new job again', source: 'iMessage', source_date: '2027-01-01'
+    }]
+  });
+  assert.strictEqual(rDup.ok, true);
+  assert.strictEqual(rDup.data.inserted, 0);
+  assert.strictEqual(rDup.data.skipped_items[0].reason, 'duplicate_life_event');
+
+  // Push 6 more distinct life_event suggestions on the same day -> only 4 more allowed (total 5/day cap!)
+  const batch = [];
+  for (let i = 1; i <= 6; i++) {
+    batch.push({
+      contact_id: 'P-001', field_hint: 'life_event', event_type: 'custom', event_date: '2027-02-0' + i,
+      fact_text: 'Milestone ' + i, source: 'note', source_date: '2027-01-01'
+    });
+  }
+  const rCap = ctx.dispatchApiRequest_({ action: 'suggestion.push', draft_key: draftKey, items: batch });
+  assert.strictEqual(rCap.ok, true);
+  assert.strictEqual(rCap.data.inserted, 4, 'Only 4 more allowed after 1st today -> 5/day cap');
+  assert.strictEqual(rCap.data.skipped, 2);
+  assert.strictEqual(rCap.data.skipped_items[0].reason, 'daily_cap');
+  assert.strictEqual(rCap.data.skipped_items[1].reason, 'daily_cap');
+});
+
+test('V5-C4: AC-C1 suggestion.accept on life_event does NOT create event until life.save', () => {
+  const { ctx, ss, sess, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Sam', first_name: 'Sam' });
+
+  const rPush = ctx.dispatchApiRequest_({
+    action: 'suggestion.push',
+    draft_key: draftKey,
+    items: [{
+      contact_id: 'P-001', field_hint: 'life_event', event_type: 'mission', event_date: '2026-10-01',
+      fact_text: 'Josh mission to Brazil', source: 'note', source_date: '2026-12-30', source_ref: 'note:N-1'
+    }]
+  });
+  const sid = rPush.data.suggestions[0].suggestion_id;
+
+  // Accept returns prefill only; LifeEvents stays empty and suggestion stays pending
+  const rAcc = ctx.dispatchApiRequest_({ action: 'suggestion.accept', session: sess.session, suggestion_id: sid });
+  assert.strictEqual(rAcc.ok, true);
+  assert.strictEqual(rAcc.data.requires_form_save, true);
+  assert.strictEqual(rAcc.data.status, 'pending');
+  assert.strictEqual(rAcc.data.prefill.kind, 'mission');
+  assert.strictEqual(ctx.readLifeEventsSafe_(ss).length, 0, 'Accept MUST NOT create LifeEvents row');
+
+  // Now Camron saves the form with suggestion_id -> creates LifeEvents row and marks suggestion accepted
+  const rSave = ctx.dispatchApiRequest_({
+    action: 'life.save',
+    session: sess.session,
+    contact_id: 'P-001',
+    kind: 'mission',
+    label: 'Josh mission to Brazil',
+    event_date: '2026-10-01',
+    suggestion_id: sid
+  });
+  assert.strictEqual(rSave.ok, true);
+  const events = ctx.readLifeEventsSafe_(ss);
+  assert.strictEqual(events.length, 1);
+  assert.strictEqual(events[0].source_suggestion_id, sid);
+
+  const pendingAfter = ctx.readPendingSuggestions_(ss, 'P-001');
+  assert.strictEqual(pendingAfter.some((s) => s.suggestion_id === sid), false, 'Suggestion marked accepted on save');
+});
+
+test('V5-C5: Natural life-event template wording for all 9 kinds + safe first name fallback', () => {
+  const { ctx } = makeV5Ctx();
+  const cases = [
+    { kind: 'mission', label: 'Josh mission to Brazil', offsets: ['3mo'], contact: { first_name: 'Casey', name: 'Casey Morgan' }, expectSub: "can't believe it's been 3 months since Josh left for Brazil" },
+    { kind: 'baby', label: 'the new baby arrived', offsets: ['2w'], contact: { first_name: 'Alex', name: 'Alex Rivera' }, expectSub: 'little one' },
+    { kind: 'job', label: 'the new role at Wasatch', offsets: ['2w'], contact: { first_name: 'Jordan', name: 'Jordan Lee' }, expectSub: "how's the new role at Wasatch going" },
+    { kind: 'move', label: 'the move to Lehi', offsets: ['2w'], contact: { first_name: 'Taylor', name: 'Taylor Kim' }, expectSub: 'settling in' },
+    { kind: 'wedding', label: 'the wedding in June', offsets: ['1mo'], contact: { first_name: 'Morgan', name: 'Morgan Diaz' }, expectSub: 'married life' },
+    { kind: 'promise', label: 'sending over that book', offsets: ['1w'], contact: { first_name: 'Riley', name: 'Riley Park' }, expectSub: 'following up' },
+    { kind: 'custom', label: 'the marathon training', offsets: ['1mo'], contact: { first_name: 'Jamie', name: 'Jamie Cruz' }, expectSub: 'thinking of you' },
+    { kind: 'illness', label: 'hospital stay', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'hospital stay', gentle: true },
+    { kind: 'loss', label: 'passing of your dad', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'passing of your dad', gentle: true }
+  ];
+
+  for (const tc of cases) {
+    const out = ctx.buildLifeEventDraft_({
+      event_id: 'E-test1',
+      kind: tc.kind,
+      label: tc.label,
+      checkin_offsets: JSON.stringify(tc.offsets),
+      tone: tc.gentle ? 'gentle' : 'normal'
+    }, tc.contact, 'iMessage', 1);
+    assert.ok(out.text.toLowerCase().includes(tc.expectSub.toLowerCase()), tc.kind + ' text: ' + out.text);
+    assert.strictEqual(/[{}]/.test(out.text), false, 'No braces in: ' + out.text);
+    assert.strictEqual(/\s{2,}/.test(out.text), false, 'No double spaces in: ' + out.text);
+    assert.strictEqual(/\b(?:P-\d+|I\d+)\b/.test(out.text), false, 'No raw IDs in: ' + out.text);
+    if (tc.gentle) {
+      assert.strictEqual(out.text.includes('!'), false, 'No ! in gentle draft: ' + out.text);
+    }
+  }
+
+  // Raw ID / missing first name must fall back gracefully (never "Hi I2" or "Hey P-001")
+  for (const badContact of [{ first_name: 'I2', name: 'I2' }, { first_name: 'P-001', name: 'P-001' }, { first_name: '', name: '' }]) {
+    const gOut = ctx.buildLifeEventDraft_({ event_id: 'E-test2', kind: 'illness', label: 'recovery', checkin_offsets: '["1w"]', tone: 'gentle' }, badContact, 'iMessage', 1);
+    assert.strictEqual(/\b(?:P-\d+|I\d+)\b/.test(gOut.text), false, 'Must not include raw ID: ' + gOut.text);
+    assert.strictEqual(gOut.text.includes('!'), false);
+    const nOut = ctx.buildLifeEventDraft_({ event_id: 'E-test3', kind: 'job', label: 'the new role', checkin_offsets: '["2w"]', tone: 'normal' }, badContact, 'iMessage', 1);
+    assert.strictEqual(/\b(?:P-\d+|I\d+)\b/.test(nOut.text), false, 'Must not include raw ID: ' + nOut.text);
+    assert.ok(nOut.text.startsWith('Hey there,'), 'Fallback greeting: ' + nOut.text);
+  }
 });
 
 
