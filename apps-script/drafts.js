@@ -159,6 +159,9 @@ function handleDraftPull_(ss) {
   var contextMap = getRecentContextByContactMap_(ss);
   ensureNotesSchema_(ss);
   var notesMap = getNotesByContactMap_(ss, NOTES_PULL_PER_CONTACT);
+  var nudgesList = readGroupNudgesSafe_(ss);
+  var nudgeById = {};
+  for (var ni = 0; ni < nudgesList.length; ni++) nudgeById[String(nudgesList[ni].nudge_id)] = nudgesList[ni];
   var items = [];
   for (var j = 0; j < qRows.length; j++) {
     var q = qRows[j];
@@ -190,7 +193,11 @@ function handleDraftPull_(ss) {
       last_touch_at: c.last_touched_at || '',
       recent_context: contextMap[String(q.contact_id)] || [],
       current_draft_text: q.draft_text,
-      current_draft_subject: q.draft_subject
+      current_draft_subject: q.draft_subject,
+      nudge_id: q.nudge_id || '',
+      tag: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].tag || '') : '',
+      reason: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].reason || '') : '',
+      reason_text: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].reason_text || '') : ''
     });
   }
   return { voice_notes: config.voice_notes || '', items: items };

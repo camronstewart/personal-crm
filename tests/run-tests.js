@@ -7,7 +7,7 @@ const { MockSpreadsheet, createGasEnv } = require('./gas-mock');
 const APPS_DIR = path.resolve(__dirname, '../apps-script');
 const SRC_FILES = [
   'util.js', 'context.js', 'notes.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
-  'drafts.js', 'queue.js', 'gmailsync.js', 'calsync.js',
+  'drafts.js', 'groups.js', 'queue.js', 'gmailsync.js', 'calsync.js',
   'shortlist.js', 'calc.js', 'setup.js', 'triggers.js', 'api.js'
 ];
 
@@ -605,7 +605,7 @@ test('V2-03: gmailsync extracts bounded Gmail snippets into RecentContext with i
   assert.strictEqual(map['P-010'][1].snippet, 'Are you still up for skiing next week?');
 });
 
-test('V2-04: doGet schema_version=4, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
+test('V2-04: doGet schema_version=5, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
   const ss = buildTestSheet();
   const pepper = 'test-pepper';
   const syncKey = 'sync-secret-123';
@@ -623,15 +623,16 @@ test('V2-04: doGet schema_version=4, draft.pull/propose manual protection, today
   // Check schema_version === 2
   const getResp = JSON.parse(ctx.doGet().text);
   assert.strictEqual(getResp.ok, true);
-  assert.strictEqual(getResp.data.schema_version, 4);
+  assert.strictEqual(getResp.data.schema_version, 5);
 
   // Add contact + queue items (one template, one manual)
   ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
     ['P-020','Jane Doe','Jane','801-555-0199','+18015550199','','jane@example.com','','iMessage','Inner Circle','','','','Loves hiking','',false,'','2026-12-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01','2026-01-01'],
+    ['P-021','John Doe','John','801-555-0198','+18015550198','','john@example.com','','iMessage','Inner Circle','','','','','',false,'','2026-12-01T10:00:00-07:00','imessage','mac_sync','',false,'2026-01-01','2026-01-01']
   ], 1, 0);
   ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
     ['Q-201','P-020','overdue','overdue:P-020:2026-12-24','2026-12-24','iMessage','Hey Jane, template!','','template','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00',''],
-    ['Q-202','P-020','birthday','birthday:P-020:2026','2026-12-24','iMessage','My manual custom message','','manual','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00','']
+    ['Q-202','P-021','birthday','birthday:P-021:2026','2026-12-24','iMessage','My manual custom message','','manual','','pending','','2026-12-24T06:00:00-07:00','2026-12-24T06:00:00-07:00','']
   ], 1, 0);
 
   // Push context via sync.push_context
@@ -1109,6 +1110,385 @@ test('V4-03: suggestion.push uses DRAFT_KEY; Accept moves fact into notes; Dismi
   assert.strictEqual(afterDismiss.data.suggestions.length, 0);
   assert.ok(!String(afterDismiss.data.contact.context_note || '').includes('Likes trail running'));
 });
+
+
+
+// ---------- v5 Phase A: Manual Group Nudges & One-Card-Per-Day ----------
+
+function makeV5Ctx(nowIso) {
+  const env = makeV3Ctx(nowIso || '2027-01-01T08:00:00-07:00');
+  env.ctx.setup();
+  env.sess = env.sess || env.ctx.mintDeviceSession_(env.ss, 'owner@example.com', 'Test iPhone', false);
+  return env;
+}
+
+function addV5Contact(ctx, ss, overrides) {
+  const base = {
+    contact_id: 'P-100',
+    name: 'Example Contact',
+    first_name: 'Example',
+    phone_raw: '801-555-0100',
+    phone_e164: '+18015550100',
+    alt_phones_e164: '',
+    email: 'ex@example.com',
+    alt_emails: '',
+    preferred_channel: 'iMessage',
+    tier: 'Close Friends & Family',
+    cadence_days_override: '',
+    birthday: '',
+    spouse_kids: '',
+    context_note: '',
+    holiday_override: '',
+    muted: false,
+    snoozed_until: '',
+    last_touched_at: '2026-12-10T10:00:00-07:00',
+    last_touched_channel: 'imessage',
+    last_touched_source: 'mac_sync',
+    apple_contact_id: '',
+    archived: false,
+    created_at: '2026-01-01T00:00:00-07:00',
+    updated_at: '2026-01-01T00:00:00-07:00',
+    anniversary: '',
+    tags: '',
+    spouse_name: '',
+    kids: '',
+    how_we_know: ''
+  };
+  const row = Object.assign(base, overrides || {});
+  ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [ctx.rowToArray_('Contacts', row)], 1, 0);
+}
+
+test('V5-A1: setup() v4->v5 migration is idempotent, preserves existing data, and throws SCHEMA on col 16 mismatch', () => {
+  const { ss, ctx } = makeV3Ctx('2027-01-01T08:00:00-07:00');
+  // Pre-existing row in DraftQueue before migration
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ['Q-PRE','P-001','overdue','overdue:P-001:2026-12-30','2026-12-30','iMessage','Hello','','template','','pending','','2026-12-30T06:00:00-07:00','2026-12-30T06:00:00-07:00','']
+  ], 1, 0);
+
+  ctx.setup();
+  assert.ok(ss.getSheetByName('GroupNudges'));
+  assert.strictEqual(ss.getSheetByName('DraftQueue').getRange(1, 16).getValue(), 'nudge_id');
+  assert.strictEqual(ctx.readTable_(ss, 'DraftQueue', 0).length, 1);
+
+  // Running setup() a second time changes nothing and preserves data
+  ctx.setup();
+  assert.strictEqual(ctx.readTable_(ss, 'DraftQueue', 0).length, 1);
+  assert.strictEqual(ctx.readTable_(ss, 'DraftQueue', 0)[0].queue_id, 'Q-PRE');
+
+  // Corrupt col 16 header -> throws SCHEMA
+  ss.getSheetByName('DraftQueue').getRange(1, 16).setValue('wrong_header');
+  let threw = false;
+  try {
+    ctx.ensureV5Schema_(ss);
+  } catch (err) {
+    threw = err.crmCode === 'SCHEMA';
+  }
+  assert.strictEqual(threw, true);
+});
+
+test('V5-A2: AC-G1 exact TagCatalog match (6-person tag -> 6 individual drafts, no substring note match, non-catalog rejected)', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  for (let i = 1; i <= 6; i++) {
+    addV5Contact(ctx, ss, {
+      contact_id: 'P-G' + i,
+      name: 'Coug Fan ' + i,
+      first_name: 'Fan' + i,
+      phone_e164: '+1801555010' + i,
+      tags: i === 2 ? 'byu football, Neighbor' : 'BYU football',
+      last_touched_at: '2026-12-0' + i + 'T10:00:00-07:00'
+    });
+  }
+  // Substring in notes ONLY (no tag) -> must NOT match groupMembers_
+  addV5Contact(ctx, ss, {
+    contact_id: 'P-SUB',
+    name: 'Note Only',
+    first_name: 'NoteOnly',
+    context_note: 'Loves BYU football games',
+    tags: 'Work'
+  });
+
+  // Non-catalog tag rejected
+  const badTag = ctx.dispatchApiRequest_({ action: 'group.preview', session: sess.session, tag: 'UnknownTag', reason: 'game_win' });
+  assert.strictEqual(badTag.ok, false);
+  assert.strictEqual(badTag.error.code, 'VALIDATION');
+
+  // Exact case-insensitive catalog tag preview
+  const prev = ctx.dispatchApiRequest_({
+    action: 'group.preview',
+    session: sess.session,
+    tag: 'byu football',
+    reason: 'game_win',
+    reason_text: '28-24 over Utah'
+  });
+  assert.strictEqual(prev.ok, true);
+  assert.strictEqual(prev.data.tag, 'BYU football');
+  assert.strictEqual(prev.data.members.length, 6);
+  assert.strictEqual(prev.data.members.some(m => m.contact_id === 'P-SUB'), false);
+
+  // Queue creates 6 individual DraftQueue rows with nudge_id and group:<id>:<cid> keys
+  const qRes = ctx.dispatchApiRequest_({
+    action: 'group.queue',
+    session: sess.session,
+    tag: 'byu football',
+    reason: 'game_win',
+    reason_text: '28-24 over Utah'
+  });
+  assert.strictEqual(qRes.ok, true);
+  assert.strictEqual(qRes.data.queued_count, 6);
+  assert.strictEqual(qRes.data.queue_ids.length, 6);
+  assert.ok(qRes.data.nudge_id.startsWith('G-'));
+
+  const qRows = ctx.readTable_(ss, 'DraftQueue', 0).filter(r => r.nudge_id === qRes.data.nudge_id);
+  assert.strictEqual(qRows.length, 6);
+  qRows.forEach(r => {
+    assert.strictEqual(r.trigger_type, 'group');
+    assert.strictEqual(r.trigger_key, 'group:' + qRes.data.nudge_id + ':' + r.contact_id);
+    assert.ok(r.draft_text.includes('28-24 over Utah'));
+  });
+});
+
+test('V5-A3: AC-G2 skips (recent touch 2d ago, snoozed, open card, no_channel) & muted/archived excluded completely', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-ELIG', name: 'Eligible A', first_name: 'Elig', tags: 'BYU football', last_touched_at: '2026-12-10T10:00:00-07:00' });
+  addV5Contact(ctx, ss, { contact_id: 'P-REC', name: 'Recent B', first_name: 'Recent', tags: 'BYU football', last_touched_at: '2026-12-30T10:00:00-07:00' }); // 2d ago
+  addV5Contact(ctx, ss, { contact_id: 'P-SNZ', name: 'Snoozed C', first_name: 'Snoozed', tags: 'BYU football', snoozed_until: '2027-01-10' });
+  addV5Contact(ctx, ss, { contact_id: 'P-CARD', name: 'HasCard D', first_name: 'HasCard', tags: 'BYU football' });
+  addV5Contact(ctx, ss, { contact_id: 'P-NOCH', name: 'NoChan E', first_name: 'NoChan', phone_raw: '', phone_e164: '', email: '', tags: 'BYU football' });
+  addV5Contact(ctx, ss, { contact_id: 'P-MUTE', name: 'Muted F', first_name: 'Muted', muted: true, tags: 'BYU football' });
+  addV5Contact(ctx, ss, { contact_id: 'P-ARCH', name: 'Archived G', first_name: 'Archived', archived: true, tags: 'BYU football' });
+
+  // Open overdue card for P-CARD
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [ctx.rowToArray_('DraftQueue', {
+    queue_id: 'Q-OV-CARD', contact_id: 'P-CARD', trigger_type: 'overdue', trigger_key: 'overdue:P-CARD:2027-01-01',
+    due_date: '2027-01-01', channel: 'iMessage', draft_text: 'Template overdue', draft_subject: '',
+    draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+    created_at: '2027-01-01T06:00:00-07:00', updated_at: '2027-01-01T06:00:00-07:00', closed_reason: '', nudge_id: ''
+  })], 1, 0);
+
+  const prev = ctx.dispatchApiRequest_({ action: 'group.preview', session: sess.session, tag: 'BYU football', reason: 'check_in' });
+  assert.strictEqual(prev.ok, true);
+  assert.strictEqual(prev.data.members.length, 1);
+  assert.strictEqual(prev.data.members[0].contact_id, 'P-ELIG');
+  assert.strictEqual(prev.data.skipped.length, 4);
+
+  const rec = prev.data.skipped.find(s => s.contact_id === 'P-REC');
+  assert.strictEqual(rec.reason, 'recent_touch');
+  assert.strictEqual(rec.can_add_back, true);
+
+  const snz = prev.data.skipped.find(s => s.contact_id === 'P-SNZ');
+  assert.strictEqual(snz.reason, 'snoozed');
+  assert.strictEqual(snz.can_add_back, true);
+
+  const card = prev.data.skipped.find(s => s.contact_id === 'P-CARD');
+  assert.strictEqual(card.reason, 'has_card');
+  assert.strictEqual(card.can_add_back, true);
+
+  const noch = prev.data.skipped.find(s => s.contact_id === 'P-NOCH');
+  assert.strictEqual(noch.reason, 'no_channel');
+  assert.strictEqual(noch.can_add_back, false);
+
+  // Muted & archived never appear
+  assert.strictEqual(prev.data.skipped.some(s => s.contact_id === 'P-MUTE' || s.contact_id === 'P-ARCH'), false);
+
+  // Queue with include_ids including P-REC and P-MUTE -> P-REC added, P-MUTE ignored
+  const qRes = ctx.dispatchApiRequest_({
+    action: 'group.queue', session: sess.session, tag: 'BYU football', reason: 'check_in',
+    include_ids: ['P-REC', 'P-MUTE', 'P-ARCH']
+  });
+  assert.strictEqual(qRes.ok, true);
+  assert.strictEqual(qRes.data.queued_count, 2);
+
+  // Direct group.add_back for muted contact rejected
+  const addMute = ctx.dispatchApiRequest_({ action: 'group.add_back', session: sess.session, nudge_id: qRes.data.nudge_id, contact_id: 'P-MUTE' });
+  assert.strictEqual(addMute.ok, false);
+  assert.strictEqual(addMute.error.code, 'VALIDATION');
+});
+
+test('V5-A4: AC-G3 idempotency & 15-cap Show more pagination', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  for (let i = 1; i <= 18; i++) {
+    addV5Contact(ctx, ss, {
+      contact_id: 'P-M' + String(i).padStart(2, '0'),
+      name: 'Member ' + String(i).padStart(2, '0'),
+      first_name: 'Mem' + i,
+      phone_e164: '+180155510' + String(i).padStart(2, '0'),
+      tags: 'Church',
+      last_touched_at: '2026-11-' + String(i).padStart(2, '0') + 'T10:00:00-07:00'
+    });
+  }
+
+  const prev1 = ctx.dispatchApiRequest_({ action: 'group.preview', session: sess.session, tag: 'Church', reason: 'check_in', offset: 0 });
+  assert.strictEqual(prev1.ok, true);
+  assert.strictEqual(prev1.data.members.length, 15);
+  assert.strictEqual(prev1.data.more_count, 3);
+
+  // Queue first 15
+  const q1 = ctx.dispatchApiRequest_({ action: 'group.queue', session: sess.session, tag: 'Church', reason: 'check_in', offset: 0 });
+  assert.strictEqual(q1.ok, true);
+  assert.strictEqual(q1.data.queued_count, 15);
+
+  // Same nudge started again same day -> reuses nudge_id and queues the remaining 3, never duplicating first 15
+  const q2 = ctx.dispatchApiRequest_({ action: 'group.queue', session: sess.session, tag: 'Church', reason: 'check_in', offset: 0 });
+  assert.strictEqual(q2.ok, true);
+  assert.strictEqual(q2.data.nudge_id, q1.data.nudge_id);
+  assert.strictEqual(q2.data.queued_count, 3);
+
+  // Third call -> 0 new rows, 0 duplicates
+  const q3 = ctx.dispatchApiRequest_({ action: 'group.queue', session: sess.session, tag: 'Church', reason: 'check_in', offset: 0 });
+  assert.strictEqual(q3.ok, true);
+  assert.strictEqual(q3.data.nudge_id, q1.data.nudge_id);
+  assert.strictEqual(q3.data.queued_count, 0);
+
+  const allGroupRows = ctx.readTable_(ss, 'DraftQueue', 0).filter(r => r.nudge_id === q1.data.nudge_id);
+  assert.strictEqual(allGroupRows.length, 18);
+});
+
+test('V5-A5: AC-G4 expiry — expires_on = created_on + 3; visible on day+2, expired on day+3', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-EXP1', name: 'Exp One', first_name: 'Exp1', tags: 'Neighbor' });
+  addV5Contact(ctx, ss, { contact_id: 'P-EXP2', name: 'Exp Two', first_name: 'Exp2', tags: 'Neighbor' });
+
+  const qRes = ctx.dispatchApiRequest_({ action: 'group.queue', session: sess.session, tag: 'Neighbor', reason: 'holiday', reason_text: 'New Year' });
+  assert.strictEqual(qRes.ok, true);
+  assert.strictEqual(qRes.data.nudge.created_on, '2027-01-01');
+  assert.strictEqual(qRes.data.nudge.expires_on, '2027-01-04');
+
+  // Day +2 (2027-01-03): still open on Today
+  ctx.nowDate_ = () => new Date('2027-01-03T10:00:00-07:00');
+  const tDay2 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  assert.strictEqual(tDay2.data.items.filter(i => i.nudge_id === qRes.data.nudge_id).length, 2);
+
+  // Day +3 (2027-01-04): expires on today.get refresh
+  ctx.nowDate_ = () => new Date('2027-01-04T07:00:00-07:00');
+  const tDay3 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  assert.strictEqual(tDay3.data.items.filter(i => i.nudge_id === qRes.data.nudge_id).length, 0);
+
+  const qRows = ctx.readTable_(ss, 'DraftQueue', 0).filter(r => r.nudge_id === qRes.data.nudge_id);
+  assert.strictEqual(qRows.every(r => r.status === 'expired' && r.closed_reason === 'expired_3d'), true);
+  const nudges = ctx.readTable_(ss, 'GroupNudges', 0);
+  assert.strictEqual(nudges[0].status, 'expired');
+});
+
+test('V5-A6: AC-S1 one-card-per-person-per-day priority & DF-2 add-back supersedes only unedited pending overdue', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-OV-PEND', name: 'Pending Overdue', first_name: 'Pend', tags: 'Work' });
+  addV5Contact(ctx, ss, { contact_id: 'P-OV-MAN', name: 'Manual Overdue', first_name: 'Man', tags: 'Work' });
+  addV5Contact(ctx, ss, { contact_id: 'P-BDAY', name: 'Birthday Person', first_name: 'Bday', tags: 'Work' });
+
+  ctx.appendRowsSafe_(ss.getSheetByName('DraftQueue'), [
+    ctx.rowToArray_('DraftQueue', {
+      queue_id: 'Q-PEND', contact_id: 'P-OV-PEND', trigger_type: 'overdue', trigger_key: 'overdue:P-OV-PEND:2027-01-01',
+      due_date: '2027-01-01', channel: 'iMessage', draft_text: 'Template', draft_subject: '',
+      draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+      created_at: '2027-01-01T06:00:00-07:00', updated_at: '2027-01-01T06:00:00-07:00', closed_reason: '', nudge_id: ''
+    }),
+    ctx.rowToArray_('DraftQueue', {
+      queue_id: 'Q-MAN', contact_id: 'P-OV-MAN', trigger_type: 'overdue', trigger_key: 'overdue:P-OV-MAN:2027-01-01',
+      due_date: '2027-01-01', channel: 'iMessage', draft_text: 'My custom manual draft', draft_subject: '',
+      draft_source: 'manual', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+      created_at: '2027-01-01T06:00:00-07:00', updated_at: '2027-01-01T06:00:00-07:00', closed_reason: '', nudge_id: ''
+    }),
+    ctx.rowToArray_('DraftQueue', {
+      queue_id: 'Q-BD', contact_id: 'P-BDAY', trigger_type: 'birthday', trigger_key: 'birthday:P-BDAY:2027',
+      due_date: '2027-01-01', channel: 'iMessage', draft_text: 'Happy Birthday!', draft_subject: '',
+      draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
+      created_at: '2027-01-01T06:00:00-07:00', updated_at: '2027-01-01T06:00:00-07:00', closed_reason: '', nudge_id: ''
+    })
+  ], 1, 0);
+
+  // Add back all three into a Work group nudge
+  const qRes = ctx.dispatchApiRequest_({
+    action: 'group.queue', session: sess.session, tag: 'Work', reason: 'check_in',
+    include_ids: ['P-OV-PEND', 'P-OV-MAN', 'P-BDAY']
+  });
+  assert.strictEqual(qRes.ok, true);
+  assert.strictEqual(qRes.data.queued_count, 3);
+
+  const qRows = ctx.readTable_(ss, 'DraftQueue', 0);
+  // 1) Unedited pending overdue was closed as superseded
+  assert.strictEqual(qRows.find(r => r.queue_id === 'Q-PEND').status, 'superseded');
+  // 2) Manual-edited overdue was NOT closed (preserved)
+  assert.strictEqual(qRows.find(r => r.queue_id === 'Q-MAN').status, 'pending');
+  // 3) Birthday was NOT closed
+  assert.strictEqual(qRows.find(r => r.queue_id === 'Q-BD').status, 'pending');
+
+  // Today shows strictly ONE card per contact (AC-S1):
+  // P-OV-PEND -> group; P-OV-MAN -> group (rank 3 > overdue rank 4); P-BDAY -> birthday (rank 1 > group rank 3)
+  const today = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  assert.strictEqual(today.data.items.length, 3);
+  const byCid = {};
+  today.data.items.forEach(it => {
+    assert.strictEqual(Boolean(byCid[it.contact_id]), false, 'Duplicate card on Today for ' + it.contact_id);
+    byCid[it.contact_id] = it;
+  });
+  assert.strictEqual(byCid['P-OV-PEND'].trigger_type, 'group');
+  assert.strictEqual(byCid['P-OV-MAN'].trigger_type, 'group');
+  assert.strictEqual(byCid['P-BDAY'].trigger_type, 'birthday');
+});
+
+test('V5-A7: group.update_member, group.add_back, group.close, touch logging, draft.pull metadata, RBAC', () => {
+  const { ss, ctx, sess, syncKey, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-U1', name: 'User One', first_name: 'One', tags: 'College' });
+  addV5Contact(ctx, ss, { contact_id: 'P-U2', name: 'User Two', first_name: 'Two', tags: 'College' });
+
+  // RBAC: sync & draftbot cannot call group.*
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'group.preview', key: syncKey, tag: 'College', reason: 'check_in' }).error.code, 'FORBIDDEN');
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'group.preview', key: draftKey, tag: 'College', reason: 'check_in' }).error.code, 'FORBIDDEN');
+
+  const qRes = ctx.dispatchApiRequest_({ action: 'group.queue', session: sess.session, tag: 'College', reason: 'game_win', reason_text: 'Big win' });
+  const qid1 = qRes.data.queue_ids[0];
+  const qid2 = qRes.data.queue_ids[1];
+
+  // draft.pull returns tag, reason, reason_text on pending group items
+  const pull = ctx.dispatchApiRequest_({ action: 'draft.pull', key: draftKey });
+  assert.strictEqual(pull.ok, true);
+  const gItem = pull.data.items.find(i => i.queue_id === qid1);
+  assert.strictEqual(gItem.tag, 'College');
+  assert.strictEqual(gItem.reason, 'game_win');
+  assert.strictEqual(gItem.reason_text, 'Big win');
+
+  // Edit member
+  const edOk = ctx.dispatchApiRequest_({ action: 'group.update_member', session: sess.session, queue_id: qid1, member_action: 'edit', draft_text: 'Edited group text!' });
+  assert.strictEqual(edOk.ok, true);
+  assert.strictEqual(edOk.data.draft_source, 'manual');
+
+  // Opening a draft does NOT log a touch
+  const touchesBefore = ctx.readTable_(ss, 'TouchLog', 0).length;
+  const openRes = ctx.dispatchApiRequest_({ action: 'queue.opened', session: sess.session, queue_id: qid1 });
+  assert.strictEqual(openRes.ok, true);
+  assert.strictEqual(ctx.readTable_(ss, 'TouchLog', 0).length, touchesBefore);
+
+  // Marking sent DOES log a touch
+  const sentRes = ctx.dispatchApiRequest_({ action: 'queue.mark_sent', session: sess.session, queue_id: qid1 });
+  assert.strictEqual(sentRes.ok, true);
+  assert.strictEqual(ctx.readTable_(ss, 'TouchLog', 0).length, touchesBefore + 1);
+
+  // Skip qid2 does NOT log a touch, closes nudge as done
+  const skipRes = ctx.dispatchApiRequest_({ action: 'group.update_member', session: sess.session, queue_id: qid2, member_action: 'skip' });
+  assert.strictEqual(skipRes.ok, true);
+  assert.strictEqual(skipRes.data.closed_reason, 'group_skipped');
+  assert.strictEqual(ctx.readTable_(ss, 'TouchLog', 0).length, touchesBefore + 1);
+  assert.strictEqual(ctx.readTable_(ss, 'GroupNudges', 0)[0].status, 'done');
+
+  // Undo restores qid2 and reopens nudge
+  const undoRes = ctx.dispatchApiRequest_({ action: 'queue.undo', session: sess.session, queue_id: qid2 });
+  assert.strictEqual(undoRes.ok, true);
+  assert.strictEqual(undoRes.data.status, 'pending');
+  assert.strictEqual(ctx.readTable_(ss, 'GroupNudges', 0)[0].status, 'open');
+
+  // group.close closes remaining open rows as group_closed
+  const closeRes = ctx.dispatchApiRequest_({ action: 'group.close', session: sess.session, nudge_id: qRes.data.nudge_id });
+  assert.strictEqual(closeRes.ok, true);
+  assert.strictEqual(closeRes.data.closed_count, 1);
+  assert.strictEqual(ctx.readTable_(ss, 'GroupNudges', 0)[0].status, 'done');
+
+  // group.add_back reopens dismissed member
+  const addBack = ctx.dispatchApiRequest_({ action: 'group.add_back', session: sess.session, nudge_id: qRes.data.nudge_id, contact_id: 'P-U2' });
+  assert.strictEqual(addBack.ok, true);
+  assert.strictEqual(addBack.data.reopened, true);
+  assert.strictEqual(ctx.readTable_(ss, 'GroupNudges', 0)[0].status, 'open');
+});
+
 
 console.log(`
 Total JS tests passed: ${passed}`);

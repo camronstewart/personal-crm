@@ -30,7 +30,8 @@
     tab: "today", // today | contacts | log | settings
     authError: "",
     authBusy: false,
-    today: { items: [], summary: {}, upcoming_dates: [], tags: [], tag: "", loading: false, loaded: false, error: "" },
+    today: { items: [], summary: {}, upcoming_dates: [], tags: [], group_nudges: {}, tag: "", loading: false, loaded: false, error: "" },
+    expandedGroupNudges: {},
     inlineTierQueueId: null,
     openNoteContactId: null,
     editingQueueId: null,
@@ -46,7 +47,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v4.4";
+  const BUILD_VERSION = "v5.0";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -214,7 +215,8 @@
       items: state.today.items,
       summary: state.today.summary || {},
       upcoming_dates: state.today.upcoming_dates || [],
-      tags: state.today.tags || []
+      tags: state.today.tags || [],
+      group_nudges: state.today.group_nudges || {}
     });
   }
 
@@ -441,7 +443,7 @@
 
   /* ---------- Auth Gate (Q-21, Q-22, Q-23) ---------- */
   API.setAuthInvalidHandler((msg) => {
-    state.today = { items: [], summary: {}, upcoming_dates: [], tags: [], tag: "", loading: false, loaded: false, error: "" };
+    state.today = { items: [], summary: {}, upcoming_dates: [], tags: [], group_nudges: {}, tag: "", loading: false, loaded: false, error: "" };
     state.contacts = { list: [], tags: DEFAULT_TAGS.slice(), loading: false, loaded: false, error: "", q: "", tier: "", tag: "", includeMuted: false };
     state.settings = { config: {}, devices: [], loading: false, loaded: false, error: "", saving: false, syncBusy: false };
     state.authError = msg || "Your session expired. Please sign in again.";
@@ -573,6 +575,7 @@
       state.today.summary = cached.data.summary || {};
       state.today.upcoming_dates = Array.isArray(cached.data.upcoming_dates) ? cached.data.upcoming_dates : [];
       state.today.tags = Array.isArray(cached.data.tags) ? cached.data.tags : state.today.tags;
+      state.today.group_nudges = (cached.data.group_nudges && typeof cached.data.group_nudges === "object") ? cached.data.group_nudges : {};
       state.today.loaded = true;
     }
     render();
@@ -591,6 +594,7 @@
       state.today.summary = data.summary || {};
       state.today.upcoming_dates = Array.isArray(data.upcoming_dates) ? data.upcoming_dates : [];
       if (Array.isArray(data.tags) && data.tags.length) state.today.tags = data.tags;
+      state.today.group_nudges = (data.group_nudges && typeof data.group_nudges === "object") ? data.group_nudges : {};
       state.today.loaded = true;
       state.today.loading = false;
       API.setTodayCache(data);
@@ -786,6 +790,108 @@
     );
   }
 
+
+  function formatShortMonthDay(ymd) {
+    if (!ymd) return "";
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd));
+    if (!m) return String(ymd);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const mo = Number(m[2]);
+    const da = Number(m[3]);
+    return (months[mo - 1] || m[2]) + " " + da;
+  }
+
+  function groupReasonLabel(reason) {
+    if (reason === "game_win") return "Game win";
+    if (reason === "holiday") return "Holiday";
+    if (reason === "custom") return "Custom";
+    return "Check-in";
+  }
+
+  function renderGroupNudgeEntry(tag) {
+    if (!tag) return "";
+    return (
+      '<div class="group-nudge-entry">' +
+        '<span class="group-nudge-entry-tag">Tag: <strong>' + esc(tag) + "</strong></span>" +
+        '<button type="button" class="btn btn-primary group-nudge-entry-btn" data-open-group-nudge="' + esc(tag) + '">Group nudge</button>' +
+      "</div>"
+    );
+  }
+
+  function renderGroupMemberCard(item) {
+    const qid = esc(item.queue_id);
+    const isOpened = item.status === "opened";
+    const isImessage = item.channel === "iMessage" && Boolean(itemSmsPhone(item));
+    const primaryAction = isOpened
+      ? '<p class="opened-hint">Opened — did you send it?</p>' +
+        '<div class="opened-bar">' +
+          '<button type="button" class="btn btn-primary" data-action="mark-sent" data-qid="' + qid + '">✓ Mark sent</button>' +
+          '<button type="button" class="btn btn-outline" data-action="not-sent" data-qid="' + qid + '">Not sent yet</button>' +
+        "</div>"
+      : (isImessage
+          ? '<a class="btn btn-primary btn-full" href="' + esc(buildSmsHref(itemSmsPhone(item), item.draft_text || "")) + '" data-action="open-imessage" data-qid="' + qid + '">Open in iMessage</a>'
+          : '<button type="button" class="btn btn-primary btn-full" data-action="open-gmail" data-qid="' + qid + '">Open Gmail draft</button>');
+
+    return (
+      '<article class="group-member-card' + (isOpened ? " is-opened" : "") + '" data-qid="' + qid + '">' +
+        '<div class="group-member-top">' +
+          '<h3 class="group-member-name">' + esc(item.name) + "</h3>" +
+          '<span class="header-date">' + esc(item.channel || "") + "</span>" +
+        "</div>" +
+        '<div class="draft-block">' +
+          '<div class="draft-header">' +
+            '<span class="draft-header-label">Draft</span>' +
+            '<span class="draft-header-right">' +
+              '<span class="draft-save-status" data-draft-status="' + qid + '" aria-live="polite"></span>' +
+              '<span class="draft-source-slot" data-draft-badge="' + qid + '">' + renderDraftSourceBadge(item.draft_source) + "</span>" +
+            "</span>" +
+          "</div>" +
+          '<div class="draft-editor draft-inline">' +
+            (item.channel === "Gmail"
+              ? '<input type="text" class="draft-subject-input" data-draft-subject="' + qid + '" value="' + esc(item.draft_subject || "") + '" placeholder="Email subject" aria-label="Email subject for ' + esc(item.name) + '" autocomplete="off">'
+              : "") +
+            '<textarea class="draft-inline-input" data-draft-input="' + qid + '" rows="2" aria-label="Group draft for ' + esc(item.name) + '. Tap to edit." placeholder="Write a message…">' + esc(item.draft_text || "") + "</textarea>" +
+          "</div>" +
+        "</div>" +
+        primaryAction +
+        '<div class="group-member-actions">' +
+          '<button type="button" class="group-member-action-btn" data-action="group-skip" data-qid="' + qid + '">Skip</button>' +
+          '<button type="button" class="group-member-action-btn" data-action="group-remove" data-qid="' + qid + '">Remove</button>' +
+          '<button type="button" class="group-member-action-btn is-sent" data-action="mark-sent" data-qid="' + qid + '">✓ Mark sent</button>' +
+        "</div>" +
+      "</article>"
+    );
+  }
+
+  function renderGroupNudgeCard(nudgeId, members) {
+    const meta = (state.today.group_nudges && state.today.group_nudges[nudgeId]) || {};
+    const tagLabel = meta.tag || (members[0] && members[0].tags && members[0].tags[0]) || "Group nudge";
+    const expiresLabel = meta.expires_on ? (" · ends " + formatShortMonthDay(meta.expires_on)) : "";
+    const reasonSub = [groupReasonLabel(meta.reason), meta.reason_text].filter(Boolean).join(" · ");
+    const expanded = Boolean(state.expandedGroupNudges[nudgeId]);
+    const icon = meta.reason === "game_win" ? "🏈 " : (meta.reason === "holiday" ? "🎉 " : "👥 ");
+
+    return (
+      '<section class="group-nudge-card" data-nudge-id="' + esc(nudgeId) + '">' +
+        '<button type="button" class="group-nudge-header" data-toggle-group-nudge="' + esc(nudgeId) + '" aria-expanded="' + (expanded ? "true" : "false") + '">' +
+          '<span class="group-nudge-header-main">' +
+            '<span class="group-nudge-title">' + esc(icon + tagLabel + " (" + members.length + ")" + expiresLabel) + "</span>" +
+            (reasonSub ? '<span class="group-nudge-sub">' + esc(reasonSub) + "</span>" : "") +
+          "</span>" +
+          '<span class="group-nudge-chevron" aria-hidden="true">' + (expanded ? "▴" : "▾") + "</span>" +
+        "</button>" +
+        (expanded
+          ? '<div class="group-nudge-body">' +
+              members.map(renderGroupMemberCard).join("") +
+              '<div class="group-nudge-footer">' +
+                '<button type="button" class="btn-link" data-action="group-close" data-nudge-id="' + esc(nudgeId) + '">Close group nudge</button>' +
+              "</div>" +
+            "</div>"
+          : "") +
+      "</section>"
+    );
+  }
+
   function renderTodayTab() {
     let html = renderUpcomingDatesStrip();
     if (state.today.error) {
@@ -794,6 +900,9 @@
     if (state.today.loading && !state.today.loaded) {
       return html + '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
     }
+    const tag = state.today.tag || "";
+    const filter = renderTagFilterRow(state.today.tags.length ? state.today.tags : state.contacts.tags, tag, "data-today-tag") + renderGroupNudgeEntry(tag);
+
     if (state.today.items.length === 0) {
       const sum = state.today.summary || {};
       const nextHol = sum.next_holiday ? "Next holiday: " + sum.next_holiday + "." : "";
@@ -802,6 +911,7 @@
       const meta = [bText, nextHol].filter(Boolean).join(" ");
       return (
         html +
+        filter +
         '<section class="empty-state">' +
           "<h2>All caught up ✓</h2>" +
           "<p>" + esc(meta || "No birthdays, holidays, or overdue check-ins left for today.") + "</p>" +
@@ -810,13 +920,34 @@
       );
     }
 
-    const tag = state.today.tag || "";
     const visible = tag ? state.today.items.filter((it) => contactMatchesTag(it, tag)) : state.today.items;
-    const filter = renderTagFilterRow(state.today.tags.length ? state.today.tags : state.contacts.tags, tag, "data-today-tag");
     if (visible.length === 0) {
-      return html + filter + '<div class="empty-state"><h2>No one with that tag today</h2><p>Clear the tag filter to see the rest of the queue.</p></div>';
+      return html + filter + '<div class="empty-state"><h2>No one with that tag today</h2><p>Tap Group nudge above to message this circle, or clear the filter.</p></div>';
     }
-    return html + filter + visible.map(renderQueueCard).join("");
+
+    // Group items with the same nudge_id into a single collapsed card (Design §5.1)
+    const chunks = [];
+    const groupBuckets = {};
+    const groupOrder = [];
+    visible.forEach((it) => {
+      if (it.trigger_type === "group" && it.nudge_id) {
+        if (!groupBuckets[it.nudge_id]) {
+          groupBuckets[it.nudge_id] = [];
+          groupOrder.push({ kind: "group", nudge_id: it.nudge_id });
+        }
+        groupBuckets[it.nudge_id].push(it);
+      } else {
+        groupOrder.push({ kind: "single", item: it });
+      }
+    });
+    groupOrder.forEach((entry) => {
+      if (entry.kind === "group") {
+        chunks.push(renderGroupNudgeCard(entry.nudge_id, groupBuckets[entry.nudge_id]));
+      } else {
+        chunks.push(renderQueueCard(entry.item));
+      }
+    });
+    return html + filter + chunks.join("");
   }
 
   function renderQueueCard(item) {
@@ -1004,6 +1135,7 @@
         ).join("") +
       "</div>" +
       renderTagFilterRow(state.contacts.tags, state.contacts.tag, "data-contact-tag") +
+      renderGroupNudgeEntry(state.contacts.tag) +
       '<div class="toggle-row">' +
         '<label class="checkbox-label">' +
           '<input type="checkbox" id="show-muted-checkbox"' + (state.contacts.includeMuted ? " checked" : "") + ">" +
@@ -1172,7 +1304,7 @@
   }
 
   function cardFor(qid) {
-    const cards = appEl.querySelectorAll("article.queue-card[data-qid]");
+    const cards = appEl.querySelectorAll("article[data-qid]");
     for (let i = 0; i < cards.length; i++) {
       if (cards[i].getAttribute("data-qid") === String(qid)) return cards[i];
     }
@@ -2177,6 +2309,328 @@
     { key: "custom", label: "✏️ Custom", defaultMsg: "Hey {first_name}, hope you're doing great! Just wanted to check in." }
   ];
 
+
+  /* ---------- v5 Phase A: Group Nudge Composer Sheet ---------- */
+  function defaultGroupTemplateClient(reason, line) {
+    const t = String(line || "").trim();
+    if (reason === "game_win") {
+      return t ? "Cougs!! {reason_text}. Were you watching, {first_name}?" : "What a win!! Were you watching, {first_name}?";
+    }
+    if (reason === "holiday") {
+      return t ? "Happy {reason_text}, {first_name}! Hope you and the family are having a great one." : "Happy holidays, {first_name}! Hope you and the family are doing great.";
+    }
+    if (reason === "custom") {
+      return t ? "Hey {first_name} — {reason_text}" : "Hey {first_name}, hope you are doing well!";
+    }
+    return t ? "Hey {first_name}, {reason_text} — how have things been lately?" : "Hey {first_name}, been thinking about you! How have things been lately?";
+  }
+
+  function isBackendUnsupportedGroupError(err) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    return msg.includes("unknown action") || msg.includes("not allowed to call group");
+  }
+
+  function openGroupNudgeSheet(initialTag) {
+    const allTags = (state.contacts.tags && state.contacts.tags.length)
+      ? state.contacts.tags
+      : (state.today.tags && state.today.tags.length ? state.today.tags : DEFAULT_TAGS);
+    const startTag = initialTag || allTags[0] || "";
+    const reasons = [
+      { value: "game_win", label: "Game win" },
+      { value: "holiday", label: "Holiday" },
+      { value: "check_in", label: "Check-in" },
+      { value: "custom", label: "Custom" }
+    ];
+
+    const bodyHtml =
+      '<form id="group-nudge-form" class="sheet-actions" novalidate>' +
+        '<div id="gn-degraded-slot"></div>' +
+        '<div class="field">' +
+          '<label for="gn-tag">Tag</label>' +
+          '<select id="gn-tag" name="tag">' +
+            allTags.map((t) => '<option value="' + esc(t) + '"' + (String(t).toLowerCase() === String(startTag).toLowerCase() ? " selected" : "") + ">" + esc(t) + "</option>").join("") +
+          "</select>" +
+        "</div>" +
+        '<div class="field">' +
+          "<label>Reason</label>" +
+          '<div class="group-reason-grid" id="gn-reasons">' +
+            reasons.map((r, idx) =>
+              '<label class="group-reason-pill' + (idx === 0 ? " is-selected" : "") + '">' +
+                '<input type="radio" name="reason" value="' + esc(r.value) + '"' + (idx === 0 ? " checked" : "") + ">" +
+                "<span>" + esc(r.label) + "</span>" +
+              "</label>"
+            ).join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="field">' +
+          '<label for="gn-line">Line (optional)</label>' +
+          '<input type="text" id="gn-line" name="reason_text" maxlength="160" placeholder="e.g. 28-24 over Utah" autocomplete="off">' +
+        "</div>" +
+        '<div class="field">' +
+          '<label for="gn-template">Message</label>' +
+          '<textarea id="gn-template" name="template_text" rows="3" placeholder="Use {first_name} and {reason_text}">' + esc(defaultGroupTemplateClient("game_win", "")) + "</textarea>" +
+        "</div>" +
+        '<div id="gn-members-slot" class="field">' +
+          '<p class="field-hint">Loading matching contacts…</p>' +
+        "</div>" +
+        '<div id="gn-skipped-slot"></div>' +
+        '<div id="gn-more-slot"></div>' +
+        '<p class="campaign-safety-note">Drafts only. You tap Send on each.</p>' +
+        '<div class="error-banner" id="gn-error" style="display:none"></div>' +
+        '<button type="submit" class="btn btn-primary btn-full" id="gn-submit-btn" disabled>Queue drafts</button>' +
+      "</form>";
+
+    openSheetModal("Group nudge", bodyHtml, (body) => {
+      const form = body.querySelector("#group-nudge-form");
+      const tagSel = body.querySelector("#gn-tag");
+      const lineInp = body.querySelector("#gn-line");
+      const tplInp = body.querySelector("#gn-template");
+      const membersSlot = body.querySelector("#gn-members-slot");
+      const skippedSlot = body.querySelector("#gn-skipped-slot");
+      const moreSlot = body.querySelector("#gn-more-slot");
+      const degradedSlot = body.querySelector("#gn-degraded-slot");
+      const errBox = body.querySelector("#gn-error");
+      const submitBtn = body.querySelector("#gn-submit-btn");
+
+      let tplManual = false;
+      let offset = 0;
+      let lastPreview = null;
+      let excludedIds = new Set();
+      let includedIds = new Set();
+      let previewTimer = null;
+      let backendUnsupported = false;
+
+      function currentReason() {
+        const checked = form.querySelector('input[name="reason"]:checked');
+        return checked ? checked.value : "game_win";
+      }
+
+      function selectedCount() {
+        if (!lastPreview) return 0;
+        let count = 0;
+        (lastPreview.members || []).forEach((m) => {
+          if (!excludedIds.has(m.contact_id)) count++;
+        });
+        (lastPreview.skipped || []).forEach((s) => {
+          if (s.can_add_back && includedIds.has(s.contact_id)) count++;
+        });
+        return count;
+      }
+
+      function updateSubmitLabel() {
+        const n = selectedCount();
+        submitBtn.disabled = backendUnsupported || n === 0;
+        submitBtn.textContent = n > 0 ? ("Queue " + n + (n === 1 ? " draft" : " drafts")) : "Queue drafts";
+      }
+
+      function renderPreviewLists() {
+        if (!lastPreview) return;
+        const members = lastPreview.members || [];
+        const skipped = lastPreview.skipped || [];
+        const n = selectedCount();
+
+        if (members.length === 0 && includedIds.size === 0) {
+          membersSlot.innerHTML = '<label>Will draft (0)</label><p class="field-hint">No eligible contacts ready right now. Check Skipped below to add someone back.</p>';
+        } else {
+          const addedBackRows = skipped
+            .filter((s) => s.can_add_back && includedIds.has(s.contact_id))
+            .map((s) =>
+              '<label class="group-member-check-row">' +
+                '<span class="group-member-check-left">' +
+                  '<input type="checkbox" data-gn-added="' + esc(s.contact_id) + '" checked>' +
+                  '<span class="group-member-check-name">' + esc(s.name) + "</span>" +
+                "</span>" +
+                '<span class="group-member-check-meta">added back · ' + esc(s.channel || "") + "</span>" +
+              "</label>"
+            );
+          const memberRows = members.map((m) => {
+            const checked = !excludedIds.has(m.contact_id);
+            const meta = (m.days_since != null ? ("last touch " + m.days_since + "d") : "no touch yet") + (m.channel === "Gmail" ? " · Gmail" : "");
+            return (
+              '<label class="group-member-check-row">' +
+                '<span class="group-member-check-left">' +
+                  '<input type="checkbox" data-gn-member="' + esc(m.contact_id) + '"' + (checked ? " checked" : "") + ">" +
+                  '<span class="group-member-check-name">' + esc(m.name) + "</span>" +
+                "</span>" +
+                '<span class="group-member-check-meta">' + esc(meta) + "</span>" +
+              "</label>"
+            );
+          });
+          membersSlot.innerHTML =
+            '<label>Will draft (' + n + ")</label>" +
+            '<div class="group-member-check-list">' + memberRows.join("") + addedBackRows.join("") + "</div>";
+        }
+
+        const remainingSkipped = skipped.filter((s) => !includedIds.has(s.contact_id));
+        if (remainingSkipped.length > 0) {
+          skippedSlot.innerHTML =
+            '<details class="group-skipped-details">' +
+              "<summary>Skipped (" + remainingSkipped.length + ")</summary>" +
+              '<div class="group-skipped-list">' +
+                remainingSkipped.map((s) =>
+                  '<div class="group-skipped-row">' +
+                    '<div class="group-skipped-info">' +
+                      '<span class="group-skipped-name">' + esc(s.name) + "</span>" +
+                      '<span class="group-skipped-reason">' + esc(s.reason_label || s.reason) + "</span>" +
+                    "</div>" +
+                    (s.can_add_back
+                      ? '<button type="button" class="btn btn-secondary group-add-back-btn" data-gn-add-back="' + esc(s.contact_id) + '">Add</button>'
+                      : '<span class="group-skipped-reason">Unavailable</span>') +
+                  "</div>"
+                ).join("") +
+              "</div>" +
+            "</details>";
+        } else {
+          skippedSlot.innerHTML = "";
+        }
+
+        if (lastPreview.more_count > 0) {
+          moreSlot.innerHTML = '<button type="button" class="btn btn-secondary btn-full" id="gn-show-more-btn">Show more (' + esc(lastPreview.more_count) + ")</button>";
+          const moreBtn = moreSlot.querySelector("#gn-show-more-btn");
+          if (moreBtn) {
+            moreBtn.addEventListener("click", () => {
+              offset += 15;
+              loadPreview();
+            });
+          }
+        } else {
+          moreSlot.innerHTML = "";
+        }
+
+        membersSlot.querySelectorAll("[data-gn-member]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const cid = cb.getAttribute("data-gn-member");
+            if (cb.checked) excludedIds.delete(cid);
+            else excludedIds.add(cid);
+            updateSubmitLabel();
+          });
+        });
+        membersSlot.querySelectorAll("[data-gn-added]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const cid = cb.getAttribute("data-gn-added");
+            if (!cb.checked) {
+              includedIds.delete(cid);
+              renderPreviewLists();
+            }
+          });
+        });
+        skippedSlot.querySelectorAll("[data-gn-add-back]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const cid = btn.getAttribute("data-gn-add-back");
+            if (cid) {
+              includedIds.add(cid);
+              renderPreviewLists();
+            }
+          });
+        });
+
+        updateSubmitLabel();
+      }
+
+      async function loadPreview() {
+        errBox.style.display = "none";
+        degradedSlot.innerHTML = "";
+        try {
+          const res = await API.call("group.preview", {
+            tag: tagSel.value,
+            reason: currentReason(),
+            reason_text: lineInp.value.trim(),
+            template_text: tplInp.value.trim(),
+            offset: offset
+          }, { readOnly: true });
+          backendUnsupported = false;
+          lastPreview = res;
+          renderPreviewLists();
+        } catch (err) {
+          if (isBackendUnsupportedGroupError(err)) {
+            backendUnsupported = true;
+            lastPreview = null;
+            membersSlot.innerHTML = "";
+            skippedSlot.innerHTML = "";
+            moreSlot.innerHTML = "";
+            degradedSlot.innerHTML = '<div class="group-degraded-banner">Group nudges aren\'t enabled on the server yet. Once the Apps Script v5 update is deployed, tap <strong>Refresh app</strong> in Settings.</div>';
+            updateSubmitLabel();
+          } else {
+            errBox.textContent = err.message || "Could not preview group nudge.";
+            errBox.style.display = "block";
+            submitBtn.disabled = true;
+          }
+        }
+      }
+
+      function schedulePreview() {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(loadPreview, 180);
+      }
+
+      tagSel.addEventListener("change", () => {
+        offset = 0;
+        excludedIds = new Set();
+        includedIds = new Set();
+        loadPreview();
+      });
+
+      form.querySelectorAll('input[name="reason"]').forEach((radio) => {
+        radio.addEventListener("change", () => {
+          form.querySelectorAll(".group-reason-pill").forEach((pill) => {
+            const inp = pill.querySelector("input");
+            pill.classList.toggle("is-selected", Boolean(inp && inp.checked));
+          });
+          if (!tplManual) {
+            tplInp.value = defaultGroupTemplateClient(currentReason(), lineInp.value.trim());
+          }
+          schedulePreview();
+        });
+      });
+
+      lineInp.addEventListener("input", () => {
+        if (!tplManual) {
+          tplInp.value = defaultGroupTemplateClient(currentReason(), lineInp.value.trim());
+        }
+        schedulePreview();
+      });
+
+      tplInp.addEventListener("input", () => {
+        tplManual = true;
+        schedulePreview();
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (backendUnsupported) return;
+        errBox.style.display = "none";
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Queuing…";
+        try {
+          const res = await runActionWithStatus(() => API.call("group.queue", {
+            tag: tagSel.value,
+            reason: currentReason(),
+            reason_text: lineInp.value.trim(),
+            template_text: tplInp.value.trim(),
+            offset: offset,
+            include_ids: Array.from(includedIds),
+            exclude_ids: Array.from(excludedIds)
+          }));
+          closeModal();
+          const n = Number((res && res.queued_count) || 0);
+          if (res && res.nudge_id) {
+            state.expandedGroupNudges[res.nudge_id] = true;
+          }
+          state.tab = "today";
+          state.today.tag = "";
+          showToast("Queued " + n + (n === 1 ? " group draft ✓" : " group drafts ✓"));
+          await refreshToday(false);
+        } catch (err) {
+          errBox.textContent = err.message || "Could not queue group nudge.";
+          errBox.style.display = "block";
+          updateSubmitLabel();
+        }
+      });
+
+      loadPreview();
+    });
+  }
+
   function openCampaignSheet() {
     let selectedOccasion = "new_years";
     let lastPreview = null;
@@ -2420,6 +2874,22 @@
           render();
         } else if (act === "more-menu") {
           openMoreMenu(qid);
+        } else if (act === "group-skip") {
+          handleQueueResolution("group.update_member", { queue_id: qid, member_action: "skip" }, "Skipped", true);
+        } else if (act === "group-remove") {
+          handleQueueResolution("group.update_member", { queue_id: qid, member_action: "remove" }, "Removed from nudge", true);
+        } else if (act === "group-close") {
+          const nid = el.getAttribute("data-nudge-id");
+          if (nid) {
+            try {
+              await runActionWithStatus(() => API.call("group.close", { nudge_id: nid }));
+              state.today.items = state.today.items.filter((i) => i.nudge_id !== nid);
+              delete state.expandedGroupNudges[nid];
+              render();
+              showToast("Closed group nudge");
+              refreshToday(false);
+            } catch (_) {}
+          }
         }
       });
     });
@@ -2541,6 +3011,20 @@
       chip.addEventListener("click", () => {
         state.today.tag = chip.getAttribute("data-today-tag") || "";
         render();
+      });
+    });
+    appEl.querySelectorAll("[data-open-group-nudge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openGroupNudgeSheet(btn.getAttribute("data-open-group-nudge") || "");
+      });
+    });
+    appEl.querySelectorAll("[data-toggle-group-nudge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nid = btn.getAttribute("data-toggle-group-nudge");
+        if (nid) {
+          state.expandedGroupNudges[nid] = !state.expandedGroupNudges[nid];
+          render();
+        }
       });
     });
     const mutedBox = document.getElementById("show-muted-checkbox");

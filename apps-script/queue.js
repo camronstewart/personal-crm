@@ -49,6 +49,12 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   var qSh = getTab_(ss, 'DraftQueue');
   var qRows = readTable_(ss, 'DraftQueue', 0);
 
+  // 0. Expire group nudge rows past expires_on (v5 Phase A, AC-G4)
+  var groupExpireRes = expireGroupNudges_(ss, todayYmd, nowIso);
+  if (groupExpireRes.expired_rows > 0) {
+    qRows = readTable_(ss, 'DraftQueue', 0);
+  }
+
   // 1. Expire prior-day birthday / heads-up / holiday items still open (D-06)
   var expiredCount = 0;
   for (var i = 0; i < qRows.length; i++) {
@@ -266,6 +272,7 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   if (toAppend.length > 0) {
     appendRowsSafe_(qSh, toAppend, 1, 0);
   }
+  enforceOneCardPerContact_(ss, todayYmd);
   setConfigKey_(ss, 'last_queue_build_at', nowIso);
   writeAudit_(ss, actor || 'script', 'queue.build', requestId || '', 'queue_batch', todayYmd, null, counts, 'ok');
   return counts;
@@ -305,6 +312,7 @@ function handleQueueMarkSent_(ss, actor, req) {
     note: '',
     request_id: ''
   });
+  if (q.nudge_id) syncGroupNudgeStatus_(ss, q.nudge_id, nowIso);
   writeAudit_(ss, actor, 'queue.mark_sent', req.request_id || '', 'queue', q.queue_id, { status: q.status }, { status: 'sent', touch_id: touchRes.touch_id }, 'ok');
   return { queue_id: q.queue_id, status: 'sent', touch_id: touchRes.touch_id };
 }
@@ -409,6 +417,7 @@ function handleQueueUndo_(ss, actor, req) {
   var qSh = getTab_(ss, 'DraftQueue');
   qSh.getRange(q._row, 11, 1, 2).setValues([[prevStatus, '']]);
   qSh.getRange(q._row, 14, 1, 2).setValues([[nowIso, '']]);
+  if (q.nudge_id) syncGroupNudgeStatus_(ss, q.nudge_id, nowIso);
   writeAudit_(ss, actor, 'queue.undo', req.request_id || '', 'queue', q.queue_id, { status: q.status }, { status: prevStatus }, 'ok');
   return { queue_id: q.queue_id, status: prevStatus };
 }
@@ -458,15 +467,38 @@ function computeUpcomingDates_(contacts, todayYmd, windowDays) {
 }
 
 function handleTodayGet_(ss) {
+  var now = nowDate_();
+  var todayYmd = formatDateMt_(now);
+  var nowIso = formatIsoMt_(now);
+  // Expire any group nudges whose expires_on <= today on Today refresh (AC-G4)
+  var expRes = expireGroupNudges_(ss, todayYmd, nowIso);
+  if (expRes.expired_rows > 0) {
+    refreshCalc_(ss);
+  }
   var items = readTable_(ss, 'Calc_Today', 0);
   var qRows = readTable_(ss, 'DraftQueue', 0);
   var contacts = readTable_(ss, 'Contacts', 0);
   var config = readConfigMap_(ss);
-  var todayYmd = formatDateMt_(nowDate_());
 
   var draftSourceByQid = {};
+  var nudgeIdByQid = {};
   for (var q = 0; q < qRows.length; q++) {
     draftSourceByQid[String(qRows[q].queue_id)] = String(qRows[q].draft_source || 'template');
+    if (qRows[q].nudge_id) nudgeIdByQid[String(qRows[q].queue_id)] = String(qRows[q].nudge_id);
+  }
+  var nudgesList = readGroupNudgesSafe_(ss);
+  var groupNudgesMap = {};
+  for (var ni = 0; ni < nudgesList.length; ni++) {
+    var gn = nudgesList[ni];
+    groupNudgesMap[String(gn.nudge_id)] = {
+      nudge_id: String(gn.nudge_id),
+      tag: String(gn.tag || ''),
+      reason: String(gn.reason || ''),
+      reason_text: String(gn.reason_text || ''),
+      created_on: String(gn.created_on || ''),
+      expires_on: String(gn.expires_on || ''),
+      status: String(gn.status || '')
+    };
   }
   var contactById = {};
   for (var ci = 0; ci < contacts.length; ci++) {
@@ -478,6 +510,7 @@ function handleTodayGet_(ss) {
   var pendingMap = pendingSuggestionCountMap_(ss);
   for (var k = 0; k < items.length; k++) {
     items[k].draft_source = draftSourceByQid[String(items[k].queue_id)] || 'template';
+    items[k].nudge_id = nudgeIdByQid[String(items[k].queue_id)] || '';
     items[k].recent_context = contextMap[String(items[k].contact_id)] || [];
     var c = contactById[String(items[k].contact_id)];
     if (c) {
@@ -502,7 +535,7 @@ function handleTodayGet_(ss) {
     summary[String(summaryRows[i].key)] = summaryRows[i].value;
   }
   var upcomingDates = computeUpcomingDates_(contacts, todayYmd, 14);
-  return { items: items, summary: summary, upcoming_dates: upcomingDates, tags: listCatalogTags_(ss) };
+  return { items: items, summary: summary, upcoming_dates: upcomingDates, tags: listCatalogTags_(ss), group_nudges: groupNudgesMap };
 }
 
 /**

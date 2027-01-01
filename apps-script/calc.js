@@ -23,6 +23,8 @@ function badgeForTrigger_(triggerType, triggerKey) {
     if (k.indexOf('fathers_day') !== -1) return '👔 Father Day';
     return '🎉 Holiday';
   }
+  if (triggerType === 'life_event') return '🌱 Follow-up';
+  if (triggerType === 'group') return '👥 Group nudge';
   return '⏰ Overdue';
 }
 
@@ -30,7 +32,9 @@ function triggerSortRank_(triggerType) {
   if (triggerType === 'birthday' || triggerType === 'anniversary') return 1;
   if (triggerType === 'holiday' || triggerType === 'campaign') return 2;
   if (triggerType === 'birthday_heads_up') return 3;
-  return 4;
+  if (triggerType === 'life_event') return 4;
+  if (triggerType === 'group') return 5;
+  return 6;
 }
 
 function refreshCalc_(ss) {
@@ -63,15 +67,35 @@ function refreshCalc_(ss) {
     }
   }
 
-  // Open queue items
+  // Open queue items (enforce one outreach card per contact per day, Design §4.2 / AC-S1)
   var qRows = readTable_(ss, 'DraftQueue', 0);
-  var openItems = [];
+  var bestByCid = {};
   for (var j = 0; j < qRows.length; j++) {
     var q = qRows[j];
     var isOpen = (q.status === 'pending' || q.status === 'opened' || (q.status === 'snoozed' && String(q.snoozed_until || '') <= todayYmd));
     if (!isOpen) continue;
     var contact = byId[q.contact_id];
     if (!contact || toBool_(contact.archived) || toBool_(contact.muted)) continue;
+    var cidKey = String(q.contact_id);
+    var existingBest = bestByCid[cidKey];
+    if (existingBest) {
+      var rNew = outreachPriorityRank_(q.trigger_type);
+      var rOld = outreachPriorityRank_(existingBest.trigger_type);
+      if (rNew > rOld) continue;
+      if (rNew === rOld) {
+        var sNew = q.status === 'opened' ? 0 : 1;
+        var sOld = existingBest.status === 'opened' ? 0 : 1;
+        if (sNew > sOld) continue;
+        if (sNew === sOld && String(q.created_at || '') >= String(existingBest.created_at || '')) continue;
+      }
+    }
+    bestByCid[cidKey] = q;
+  }
+  var chosenRows = Object.keys(bestByCid).map(function(k) { return bestByCid[k]; });
+  var openItems = [];
+  for (var j2 = 0; j2 < chosenRows.length; j2++) {
+    var q = chosenRows[j2];
+    var contact = byId[q.contact_id];
     var cadence = getCadenceForContact_(contact, config);
     var daysSince = computeDaysSince_(contact, todayYmd);
     var daysOverdue = (cadence !== null && daysSince > cadence) ? (daysSince - cadence) : 0;
