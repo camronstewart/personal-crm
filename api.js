@@ -217,7 +217,31 @@
     return 4;
   }
 
-  function demoFilterOneCardPerContact(items) {
+  function demoOffsetDate(eventDate, spec) {
+  const d = String(eventDate || "2027-01-01").slice(0, 10);
+  if (spec && typeof spec === "object" && spec.date) return String(spec.date).slice(0, 10);
+  const s = String(spec || "").trim().toLowerCase();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = /^(\d+)(d|w|mo|y)$/.exec(s);
+  const parts = d.split("-").map(Number);
+  const addDays = (n) => { const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + n)); return dt.toISOString().slice(0, 10); };
+  const addMonths = (n) => {
+    const mm = parts[1] - 1 + n;
+    const y = parts[0] + Math.floor(mm / 12);
+    const mo = ((mm % 12) + 12) % 12;
+    const last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+    return y + "-" + String(mo + 1).padStart(2, "0") + "-" + String(Math.min(parts[2], last)).padStart(2, "0");
+  };
+  if (s === "weekly") return addDays(7);
+  if (!m) return d;
+  const n = Number(m[1]);
+  if (m[2] === "d") return addDays(n);
+  if (m[2] === "w") return addDays(n * 7);
+  if (m[2] === "mo") return addMonths(n);
+  return addMonths(n * 12);
+}
+
+function demoFilterOneCardPerContact(items) {
     const open = items.filter((i) => i.status === "pending" || i.status === "opened");
     const bestByCid = {};
     open.forEach((it) => {
@@ -629,9 +653,23 @@
       const label = String(p.label || "").trim();
       if (!label) throw new CrmApiError("VALIDATION", "label is required");
       const eventDate = String(p.event_date || "2027-01-01");
-      const offsets = Array.isArray(p.checkin_offsets) && p.checkin_offsets.length ? p.checkin_offsets : ["1mo", "3mo"];
+      let linkedSug = null;
+      if (p.suggestion_id) {
+        let owner = "";
+        Object.keys(DEMO_STATE.suggestions || {}).forEach((id) => {
+          if ((DEMO_STATE.suggestions[id] || []).some((s) => s.suggestion_id === p.suggestion_id)) owner = id;
+        });
+        const cand = owner ? (DEMO_STATE.suggestions[owner] || []).find((s) => s.suggestion_id === p.suggestion_id) : null;
+        if (!cand) throw new CrmApiError("VALIDATION", "suggestion_mismatch: suggestion not found: " + p.suggestion_id);
+        if (String(cand.contact_id) !== String(p.contact_id || owner)) throw new CrmApiError("VALIDATION", "suggestion_mismatch: suggestion belongs to a different contact");
+        if (cand.field_hint !== "life_event") throw new CrmApiError("VALIDATION", "suggestion_mismatch: suggestion is not a life_event suggestion");
+        linkedSug = cand;
+      }
+      let offsets = Array.isArray(p.checkin_offsets) && p.checkin_offsets.length ? p.checkin_offsets : null;
+      if (!offsets && linkedSug && Array.isArray(linkedSug.checkin_offsets) && linkedSug.checkin_offsets.length) offsets = linkedSug.checkin_offsets;
+      if (!offsets) offsets = ["1mo", "3mo"];
       const tone = p.tone || ((kind === "illness" || kind === "loss") ? "gentle" : "normal");
-      const nextDate = (typeof offsets[0] === "object" && offsets[0].date) ? offsets[0].date : (/^\d{4}-\d{2}-\d{2}$/.test(String(offsets[0])) ? String(offsets[0]) : eventDate);
+      const nextDate = demoOffsetDate(eventDate, offsets[0]);
       if (p.event_id) {
         const ex = DEMO_STATE.life_events.find((e) => e.event_id === p.event_id);
         if (!ex) throw new CrmApiError("NOT_FOUND", "Life event not found");
@@ -650,12 +688,12 @@
         tone
       };
       DEMO_STATE.life_events.push(ev);
-      if (p.suggestion_id) {
-        DEMO_STATE.suggestions[ev.contact_id] = (DEMO_STATE.suggestions[ev.contact_id] || []).filter((s) => s.suggestion_id !== p.suggestion_id);
+      if (linkedSug && !p.event_id) {
+        DEMO_STATE.suggestions[ev.contact_id] = (DEMO_STATE.suggestions[ev.contact_id] || []).filter((s) => s.suggestion_id !== linkedSug.suggestion_id);
         const ct = DEMO_STATE.contacts.find((x) => x.contact_id === ev.contact_id);
         if (ct) ct.pending_suggestions = (DEMO_STATE.suggestions[ev.contact_id] || []).length;
       }
-      return { event: Object.assign({}, ev), created: true };
+      return { event: Object.assign({}, ev), created: true, suggestion_linked: Boolean(linkedSug) };
     }
     if (action === "life.done") {
       const it = p.queue_id ? DEMO_STATE.items.find((x) => x.queue_id === p.queue_id) : null;

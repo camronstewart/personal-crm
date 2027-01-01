@@ -1844,7 +1844,7 @@ test('V5-C4: AC-C1 suggestion.accept on life_event does NOT create event until l
     event_date: '2026-10-01',
     suggestion_id: sid
   });
-  assert.strictEqual(rSave.ok, true);
+  assert.strictEqual(rSave.ok, true, JSON.stringify(rSave));
   const events = ctx.readLifeEventsSafe_(ss);
   assert.strictEqual(events.length, 1);
   assert.strictEqual(events[0].source_suggestion_id, sid);
@@ -1857,14 +1857,14 @@ test('V5-C5: Natural life-event template wording for all 9 kinds + safe first na
   const { ctx } = makeV5Ctx();
   const cases = [
     { kind: 'mission', label: 'Josh mission to Brazil', offsets: ['3mo'], contact: { first_name: 'Casey', name: 'Casey Morgan' }, expectSub: "can't believe it's been 3 months since Josh left for Brazil" },
-    { kind: 'baby', label: 'the new baby arrived', offsets: ['2w'], contact: { first_name: 'Alex', name: 'Alex Rivera' }, expectSub: 'little one' },
-    { kind: 'job', label: 'the new role at Wasatch', offsets: ['2w'], contact: { first_name: 'Jordan', name: 'Jordan Lee' }, expectSub: "how's the new role at Wasatch going" },
-    { kind: 'move', label: 'the move to Lehi', offsets: ['2w'], contact: { first_name: 'Taylor', name: 'Taylor Kim' }, expectSub: 'settling in' },
+    { kind: 'baby', label: 'the new baby arrived', offsets: ['2w'], contact: { first_name: 'Alex', name: 'Alex Rivera' }, expectSub: 'how are you and the baby doing' },
+    { kind: 'job', label: 'the new role at Wasatch', offsets: ['2w'], contact: { first_name: 'Jordan', name: 'Jordan Lee' }, expectSub: "how's the new role at wasatch going" },
+    { kind: 'move', label: 'the move to Lehi', offsets: ['2w'], contact: { first_name: 'Taylor', name: 'Taylor Kim' }, expectSub: 'the move to Lehi treating you' },
     { kind: 'wedding', label: 'the wedding in June', offsets: ['1mo'], contact: { first_name: 'Morgan', name: 'Morgan Diaz' }, expectSub: 'married life' },
-    { kind: 'promise', label: 'sending over that book', offsets: ['1w'], contact: { first_name: 'Riley', name: 'Riley Park' }, expectSub: 'following up' },
-    { kind: 'custom', label: 'the marathon training', offsets: ['1mo'], contact: { first_name: 'Jamie', name: 'Jamie Cruz' }, expectSub: 'thinking of you' },
-    { kind: 'illness', label: 'hospital stay', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'hospital stay', gentle: true },
-    { kind: 'loss', label: 'passing of your dad', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'passing of your dad', gentle: true }
+    { kind: 'promise', label: 'sending over that book', offsets: ['1w'], contact: { first_name: 'Riley', name: 'Riley Park' }, expectSub: "didn't forget about" },
+    { kind: 'custom', label: 'the marathon training', offsets: ['1mo'], contact: { first_name: 'Jamie', name: 'Jamie Cruz' }, expectSub: 'check in on' },
+    { kind: 'illness', label: 'hospital stay', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'Hi Sam,', gentle: true },
+    { kind: 'loss', label: 'passing of your dad', offsets: ['1w'], contact: { first_name: 'Sam', name: 'Sam Ellis' }, expectSub: 'your family', gentle: true }
   ];
 
   for (const tc of cases) {
@@ -1895,6 +1895,220 @@ test('V5-C5: Natural life-event template wording for all 9 kinds + safe first na
   }
 });
 
+
+
+// ── v5 Phase C QA fixes: CRM-QA-v5-03..06 ─────────────────────────────────
+
+function lifeRowsOf(ctx, ss) { return ctx.readLifeEventsSafe_(ss); }
+function sugRowsOf(ctx, ss) { return ctx.readTable_(ss, 'NoteSuggestions', 0); }
+
+test('V5-C6: CRM-QA-v5-03 life.save stores suggestion check-ins when client omits them; explicit offsets win', () => {
+  const { ctx, ss, sess, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Alex Rivera', first_name: 'Alex', holiday_override: 'NONE' });
+  const push = ctx.dispatchApiRequest_({ action: 'suggestion.push', draft_key: draftKey, items: [
+    { contact_id: 'P-001', field_hint: 'life_event', event_type: 'job', event_date: '2027-01-01', fact_text: 'EXAMPLE new job at Wasatch Tech', checkin_offsets: ['2w', '3mo'] }
+  ] });
+  assert.strictEqual(push.data.inserted, 1, JSON.stringify(push));
+  const sid = push.data.suggestions[0].suggestion_id;
+  const sug = sugRowsOf(ctx, ss).find(s => String(s.suggestion_id) === sid);
+  assert.strictEqual(JSON.stringify(JSON.parse(String(sug.checkin_offsets))), JSON.stringify(['2w', '3mo']));
+
+  // Client omits checkin_offsets -> server uses the suggestion's offsets
+  const saved = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-001', kind: 'job', label: 'EXAMPLE new job at Wasatch Tech', event_date: '2027-01-01', suggestion_id: sid });
+  assert.strictEqual(saved.ok, true, JSON.stringify(saved));
+  assert.strictEqual(saved.data.suggestion_linked, true);
+  assert.strictEqual(JSON.stringify(saved.data.event.checkin_offsets), JSON.stringify(['2w', '3mo']));
+  assert.strictEqual(saved.data.event.next_checkin_on, '2027-01-15');
+  assert.strictEqual(saved.data.event.schedule[1].date, '2027-04-01');
+
+  // Client sends the prefilled dates (what the PWA does) -> persisted as sent
+  const push2 = ctx.dispatchApiRequest_({ action: 'suggestion.push', draft_key: draftKey, items: [
+    { contact_id: 'P-001', field_hint: 'life_event', event_type: 'move', event_date: '2027-01-01', fact_text: 'EXAMPLE move to Provo', checkin_offsets: ['2w', '3mo'] }
+  ] });
+  const sid2 = push2.data.suggestions[0].suggestion_id;
+  const saved2 = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-001', kind: 'move', label: 'EXAMPLE move to Provo', event_date: '2027-01-01', suggestion_id: sid2,
+    checkin_offsets: [{ date: '2027-01-15', label: '+2 wk' }, { date: '2027-04-01', label: '+3 mo' }] });
+  assert.strictEqual(saved2.ok, true, JSON.stringify(saved2));
+  assert.strictEqual(saved2.data.event.next_checkin_on, '2027-01-15');
+  assert.strictEqual(saved2.data.suggestion_linked, true);
+});
+
+test('V5-C7: CRM-QA-v5-06 life.save rejects mismatched, nonexistent, non-life, or resolved suggestion_id before writing', () => {
+  const { ctx, ss, sess, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-A', name: 'EXAMPLE Alpha', first_name: 'Alpha', holiday_override: 'NONE' });
+  addV5Contact(ctx, ss, { contact_id: 'P-B', name: 'EXAMPLE Bravo', first_name: 'Bravo', holiday_override: 'NONE' });
+  const push = ctx.dispatchApiRequest_({ action: 'suggestion.push', draft_key: draftKey, items: [
+    { contact_id: 'P-A', field_hint: 'life_event', event_type: 'job', event_date: '2027-01-01', fact_text: 'EXAMPLE new job' },
+    { contact_id: 'P-B', field_hint: 'notes', fact_text: 'EXAMPLE likes hiking' }
+  ] });
+  assert.strictEqual(push.data.inserted, 2, JSON.stringify(push));
+  const sidA = push.data.suggestions.find(s => s.contact_id === 'P-A').suggestion_id;
+  const sidNote = push.data.suggestions.find(s => s.field_hint !== 'life_event').suggestion_id;
+  const before = lifeRowsOf(ctx, ss).length;
+
+  const mismatch = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-B', kind: 'job', label: 'EXAMPLE new job', event_date: '2027-01-01', suggestion_id: sidA });
+  assert.strictEqual(mismatch.ok, false);
+  assert.strictEqual(mismatch.error.code, 'VALIDATION');
+  assert.ok(/suggestion_mismatch/.test(mismatch.error.message), mismatch.error.message);
+
+  const missing = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-B', kind: 'job', label: 'EXAMPLE new job', event_date: '2027-01-01', suggestion_id: 'S-does-not-exist' });
+  assert.strictEqual(missing.ok, false);
+  assert.strictEqual(missing.error.code, 'VALIDATION');
+  assert.ok(/suggestion_mismatch/.test(missing.error.message));
+
+  const notLife = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-B', kind: 'job', label: 'EXAMPLE new job', event_date: '2027-01-01', suggestion_id: sidNote });
+  assert.strictEqual(notLife.ok, false);
+  assert.ok(/suggestion_mismatch/.test(notLife.error.message));
+
+  assert.strictEqual(lifeRowsOf(ctx, ss).length, before, 'rejected saves must not create events');
+  const aRow = sugRowsOf(ctx, ss).find(s => String(s.suggestion_id) === sidA);
+  assert.strictEqual(String(aRow.status), 'pending', 'other contact suggestion stays pending');
+
+  // Matching save links it; saving again with the now-accepted id is rejected
+  const ok = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-A', kind: 'job', label: 'EXAMPLE new job', event_date: '2027-01-01', suggestion_id: sidA });
+  assert.strictEqual(ok.ok, true, JSON.stringify(ok));
+  assert.strictEqual(ok.data.suggestion_linked, true);
+  const again = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-A', kind: 'baby', label: 'EXAMPLE new baby', event_date: '2027-01-01', suggestion_id: sidA });
+  assert.strictEqual(again.ok, false);
+  assert.ok(/suggestion_mismatch/.test(again.error.message));
+
+  const plain = ctx.dispatchApiRequest_({ action: 'life.save', session: sess.session, contact_id: 'P-B', kind: 'custom', label: 'EXAMPLE new calling', event_date: '2027-01-01' });
+  assert.strictEqual(plain.ok, true);
+  assert.strictEqual(plain.data.suggestion_linked, false);
+});
+
+test('V5-C8: CRM-QA-v5-05 life.extract_pull redacts phones/emails in recent_context and recent_notes, Sheet unchanged', () => {
+  const { ctx, ss, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Sam', first_name: 'Sam' });
+  addV5Contact(ctx, ss, { contact_id: 'P-002', name: 'EXAMPLE Alex', first_name: 'Alex' });
+  const noteText = 'EXAMPLE call 801-555-0142 or email sam.demo@example.com about the new job';
+  const archText = 'EXAMPLE archived note, reach at (801) 555-0143';
+  ctx.appendRowsSafe_(ss.getSheetByName('ContactNotes'), [['N-r1', 'P-001', '2026-12-30', noteText, '2026-12-30T10:00:00-07:00']], 1, 0);
+  ctx.appendRowsSafe_(ss.getSheetByName('ContactNotesArchive'), [['N-r2', 'P-001', '2026-12-31', archText, '2026-12-31T10:00:00-07:00', '2026-12-31T11:00:00-07:00']], 1, 0);
+  const snip = 'EXAMPLE text me at 801.555.0144 or +1 801 555 0145 on 2026-12-24 19:44, budget $1,234.56';
+  const subj = 'EXAMPLE Re: 8015550146 and alex.demo@example.org';
+  ctx.appendRowsSafe_(ss.getSheetByName('RecentContext'), [['C-r1', 'P-002', 'iMessage', 'in', '2026-12-31T09:00:00-07:00', snip, subj]], 1, 0);
+
+  const res = ctx.dispatchApiRequest_({ action: 'life.extract_pull', draft_key: draftKey });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  const raw = JSON.stringify(res.data);
+  assert.ok(!/\d{3}[-.\s)]*\d{3}[-.\s]\d{4}/.test(raw), 'phone pattern in response: ' + raw);
+  assert.ok(!/\b\d{10}\b/.test(raw), 'plain phone in response');
+  assert.ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(raw), 'email in response');
+  assert.ok(raw.includes('[phone]') && raw.includes('[email]'));
+  const p2 = res.data.contacts.find(c => c.contact_id === 'P-002');
+  assert.ok(p2.recent_context[0].snippet.includes('2026-12-24 19:44'), 'date/time preserved: ' + p2.recent_context[0].snippet);
+  assert.ok(p2.recent_context[0].snippet.includes('$1,234.56'), 'amount preserved');
+
+  // Sheet unchanged
+  const notes = ctx.readTable_(ss, 'ContactNotes', 0).map(n => String(n.note_text));
+  const arch = ctx.readTable_(ss, 'ContactNotesArchive', 0).map(n => String(n.note_text));
+  const rc = ctx.readTable_(ss, 'RecentContext', 0);
+  assert.ok(notes.includes(noteText));
+  assert.ok(arch.includes(archText));
+  assert.strictEqual(String(rc[0].snippet), snip);
+  assert.strictEqual(String(rc[0].subject), subj);
+
+  // Redaction unit cases
+  const R = (s) => ctx.redactContactDetails_(s);
+  assert.strictEqual(R('call (801) 555-0103'), 'call [phone]');
+  assert.strictEqual(R('intl +44 20 7946 0958'), 'intl [phone]');
+  assert.strictEqual(R('short 5550106 and 42'), 'short 5550106 and 42');
+  assert.strictEqual(R('due 12/24/2026'), 'due 12/24/2026');
+  assert.strictEqual(R('see https://example.com/item/12345678901'), 'see https://example.com/item/12345678901');
+});
+
+const QA_LABELS = {
+  mission: 'Josh mission to Brazil', baby: 'new baby', job: 'new job at Wasatch Tech', move: 'move to Provo',
+  illness: 'knee surgery', loss: 'the loss of his father', wedding: 'wedding', promise: 'send the book', custom: 'new calling'
+};
+const QA_NAMES = [
+  { tag: 'present', c: { first_name: 'Casey', name: 'EXAMPLE Casey Morgan' } },
+  { tag: 'blank', c: { first_name: '', name: '' } },
+  { tag: 'I2', c: { first_name: 'I2', name: 'I2' } },
+  { tag: 'placeholder', c: { first_name: '{first_name}', name: '{first_name}' } },
+  { tag: 'EXAMPLE X', c: { first_name: '', name: 'EXAMPLE X' } }
+];
+function qaDraftChecks(kind, label, text, reason) {
+  const gentle = kind === 'illness' || kind === 'loss';
+  for (const [what, s] of [['draft', text], ['reason', reason]]) {
+    assert.ok(!/\bP-\d+\b/.test(s), what + ' raw P- id: ' + s);
+    assert.ok(!/\bI\d+\b/.test(s), what + ' raw I id: ' + s);
+    assert.ok(!/[{}]/.test(s), what + ' braces: ' + s);
+    assert.ok(!/\s{2,}/.test(s), what + ' double space: ' + s);
+    assert.ok(!/\s,/.test(s), what + ' space before comma: ' + s);
+    assert.ok(!/EXAMPLE/.test(s), what + ' EXAMPLE: ' + s);
+  }
+  assert.ok(!/since (new|move|moved|wedding|a|the new)\b/i.test(text), 'since-fragment: ' + text);
+  assert.ok(!/\b(on|about|up on) (send|bring|give|call|email|text)\b/i.test(text), 'verb phrase spliced: ' + text);
+  assert.ok(/^(Hey|Hi|Thinking)\b/.test(text), 'greeting: ' + text);
+  if (/^(Hey|Hi) (?!there\b)[A-Z]/.test(text)) assert.ok(/^(Hey|Hi) [A-Z][A-Za-z'-]+, /.test(text), 'comma after name: ' + text);
+  if (/^Thinking of you( and your family)? today, /.test(text)) assert.ok(/^Thinking of you( and your family)? today, [A-Z][A-Za-z'-]+\. /.test(text), 'comma after name: ' + text);
+  assert.ok(/[.?!]$/.test(text) && !(gentle && /!$/.test(text)), 'ending punctuation: ' + text);
+  if (gentle) assert.ok(!text.includes('!'), 'gentle !: ' + text);
+  if (kind === 'loss') assert.ok(!/\b(his|her|their)\b/i.test(text), 'loss third-person: ' + text);
+  assert.ok(/[.?!]$/.test(reason), 'reason punctuation: ' + reason);
+}
+
+test('V5-C9: CRM-QA-v5-04 table-driven drafts — 9 kinds x handoff labels x 5 name states', () => {
+  const { ctx } = makeV5Ctx();
+  const kinds = Object.keys(QA_LABELS);
+  let count = 0;
+  console.log('    --- generated life-event drafts (synthetic) ---');
+  for (const kind of kinds) {
+    for (const nm of QA_NAMES) {
+      const gentle = kind === 'illness' || kind === 'loss';
+      const offsets = kind === 'mission' ? ['1mo', '3mo'] : ['2w'];
+      const ev = { event_id: 'E-qa1', kind, label: QA_LABELS[kind], checkin_offsets: JSON.stringify(offsets), checkin_n: 1, tone: gentle ? 'gentle' : 'normal' };
+      const out = ctx.buildLifeEventDraft_(ev, nm.c, 'iMessage', 1);
+      const reason = ctx.buildLifeEventReasonLine_(ev, nm.c, 1);
+      console.log('    [' + kind + ' | ' + nm.tag + '] ' + out.text + '   || reason: ' + reason);
+      qaDraftChecks(kind, QA_LABELS[kind], out.text, reason);
+      count++;
+    }
+  }
+  // Every gentle template variant (vary event id + check-in number)
+  for (const kind of ['illness', 'loss']) {
+    for (let k = 0; k < 6; k++) {
+      for (let n = 1; n <= 3; n++) {
+        const ev = { event_id: 'E-' + k, kind, label: QA_LABELS[kind], checkin_offsets: '["1w"]', checkin_n: n, tone: 'gentle' };
+        const out = ctx.buildLifeEventDraft_(ev, QA_NAMES[0].c, 'iMessage', n);
+        console.log('    [' + kind + ' variant ' + k + '/' + n + '] ' + out.text);
+        qaDraftChecks(kind, QA_LABELS[kind], out.text, 'ok.');
+      }
+    }
+  }
+  assert.strictEqual(count, 45);
+});
+
+const QA_KIND_EXPECT = {
+  mission: /since Josh left for Brazil/,
+  baby: /how are you and the baby doing\?$/,
+  job: /how's the new job at Wasatch Tech going\?/,
+  move: /how's the move to Provo treating you\?/,
+  illness: /knee surgery|thinking|check in/i,
+  loss: /you and your family/,
+  wedding: /how's married life treating you\?$/,
+  promise: /I didn't forget about the book\.$/,
+  custom: /check in on your new calling\. How's it going\?$/
+};
+for (const kind of Object.keys(QA_LABELS)) {
+  test('V5-C10-' + kind + ': CRM-QA-v5-04 ' + kind + ' draft is natural, no raw IDs, no verb-phrase insertion' + ((kind === 'illness' || kind === 'loss') ? ', no !' : ''), () => {
+    const { ctx } = makeV5Ctx();
+    const gentle = kind === 'illness' || kind === 'loss';
+    const ev = { event_id: 'E-k1', kind, label: QA_LABELS[kind], checkin_offsets: JSON.stringify(['1mo']), checkin_n: 1, tone: gentle ? 'gentle' : 'normal' };
+    const casey = { first_name: 'Casey', name: 'EXAMPLE Casey Morgan' };
+    const out = ctx.buildLifeEventDraft_(ev, casey, 'iMessage', 1);
+    assert.ok(QA_KIND_EXPECT[kind].test(out.text), kind + ': ' + out.text);
+    for (const nm of QA_NAMES) {
+      const o = ctx.buildLifeEventDraft_(ev, nm.c, 'Gmail', 1);
+      const reason = ctx.buildLifeEventReasonLine_(ev, nm.c, 1);
+      qaDraftChecks(kind, QA_LABELS[kind], o.text, reason);
+    }
+    const idReason = ctx.buildLifeEventReasonLine_(ev, { first_name: 'I2', name: 'I2' }, 1);
+    assert.ok(/with them\?$/.test(idReason), idReason);
+  });
+}
 
 console.log(`
 Total JS tests passed: ${passed}`);

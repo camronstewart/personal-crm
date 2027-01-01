@@ -6,7 +6,7 @@ const assert = require("assert");
 const { chromium } = require('/node_modules/playwright-core');
 
 const ROOT = path.resolve(__dirname, "..");
-const SCREEN_DIR = "/workspace/build-team/projects/personal-crm/v5-phaseC-screens";
+const SCREEN_DIR = "/workspace/build-team/projects/personal-crm/v5-phaseC-fix-screens";
 fs.mkdirSync(SCREEN_DIR, { recursive: true });
 
 const MIME = {
@@ -96,7 +96,11 @@ async function verifyViewport(browser, baseUrl, width, height) {
     assert.strictEqual(prefilled.date, "2027-01-01");
     assert.ok(prefilled.label.includes("Wasatch Tech"));
     assert.ok(prefilled.inputFont >= 16, "input font >=16px");
-    await page.screenshot({ path: path.join(SCREEN_DIR, "02-accept-prefilled-form-390.png") });
+    const ciDates = await page.evaluate(() => Array.from(document.querySelectorAll("[data-le-ci-date]")).map((i) => i.value));
+    const ciTags = await page.evaluate(() => Array.from(document.querySelectorAll(".life-checkin-tag")).map((i) => i.textContent.trim()));
+    console.log(width + " Accept form check-ins:", JSON.stringify(ciDates), JSON.stringify(ciTags));
+    assert.deepStrictEqual(ciDates, ["2027-01-15", "2027-04-01"], "suggestion offsets prefilled (+2w, +3mo)");
+    await page.screenshot({ path: path.join(SCREEN_DIR, "02-accept-prefilled-checkins-390.png") });
 
     // Close WITHOUT Save -> suggestion must still be there (nothing created!)
     await page.click('button[aria-label="Close"]');
@@ -113,6 +117,12 @@ async function verifyViewport(browser, baseUrl, width, height) {
     assert.strictEqual(afterSave, 0, "Saving prefilled form resolves suggestion");
   } else {
     await page.screenshot({ path: path.join(SCREEN_DIR, "04-today-sync-and-suggestions-375.png") });
+    await page.click('button[data-action="life-sug-accept"]');
+    await page.waitForSelector("#le-kind");
+    const ci375 = await page.evaluate(() => Array.from(document.querySelectorAll("[data-le-ci-date]")).map((i) => i.value));
+    assert.deepStrictEqual(ci375, ["2027-01-15", "2027-04-01"], "375 suggestion offsets prefilled");
+    await page.screenshot({ path: path.join(SCREEN_DIR, "05-accept-prefilled-checkins-375.png") });
+    await page.click('button[aria-label="Close"]');
   }
 
   assert.strictEqual(errors.length, 0, width + " errors: " + errors.join("; "));

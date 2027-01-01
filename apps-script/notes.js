@@ -496,7 +496,7 @@ function handleSuggestionPush_(ss, actor, req) {
       try {
         parsedOffsets = (it.checkin_offsets !== undefined && it.checkin_offsets !== null && it.checkin_offsets !== '')
           ? parseOffsetsInput_(it.checkin_offsets, eventType)
-          : defaultLifeOffsets_(eventType, '');
+          : defaultLifeOffsets_(eventType, eventDate);
       } catch (eOff) {
         skipped.push({ index: j, contact_id: cid, reason: 'invalid_checkin_offsets' });
         continue;

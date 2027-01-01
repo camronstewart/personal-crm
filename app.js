@@ -47,7 +47,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v5.2";
+  const BUILD_VERSION = "v5.3";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -1079,7 +1079,7 @@
           '<button type="submit" class="quick-note-btn">Save</button>' +
         "</form>" +
         (item.trigger_type === "life_event" && item.life_event && item.life_event.reason_line
-          ? '<p class="life-reason-line">' + esc(item.life_event.reason_line) + "</p>"
+          ? '<p class="life-reason-line">' + esc(safeReasonLineClient(item.life_event.reason_line)) + "</p>"
           : "") +
         (item.trigger_type === "life_event" && item.talked_recently
           ? '<span class="life-recent-pill">You talked recently</span>'
@@ -2457,6 +2457,75 @@
     return ty + "-" + String(tm + 1).padStart(2, "0") + "-" + String(day).padStart(2, "0");
   }
 
+  function offsetLabelClient(spec) {
+    if (spec && typeof spec === "object") return spec.label || "custom";
+    const s = String(spec || "").trim().toLowerCase();
+    if (s === "weekly") return "weekly";
+    const m = /^(\d+)(d|w|mo|y)$/.exec(s);
+    if (!m) return /^\d{4}-\d{2}-\d{2}$/.test(s) ? "custom" : s;
+    const n = Number(m[1]);
+    if (m[2] === "d") return "+" + n + (n === 1 ? " day" : " days");
+    if (m[2] === "w") return "+" + n + " wk";
+    if (m[2] === "mo") return "+" + n + " mo";
+    return "+" + n + (n === 1 ? " yr" : " yr");
+  }
+
+  /** CRM-QA-v5-03: turn a suggestion's checkin_offsets into dated check-ins from eventDate. */
+  function checkinsFromOffsetsClient(offsets, eventDate) {
+    let arr = offsets;
+    if (typeof arr === "string") {
+      try { arr = JSON.parse(arr); } catch (e) { arr = null; }
+    }
+    if (!Array.isArray(arr) || !arr.length) return null;
+    const d = eventDate || denverYmd(new Date());
+    const out = [];
+    let prev = d;
+    for (const spec of arr) {
+      let date = "";
+      if (spec && typeof spec === "object" && spec.date) {
+        date = String(spec.date).slice(0, 10);
+      } else {
+        const s = String(spec || "").trim().toLowerCase();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) date = s;
+        else if (s === "weekly") date = addDaysClient(prev, 7);
+        else {
+          const m = /^(\d+)(d|w|mo|y)$/.exec(s);
+          if (!m) continue;
+          const n = Number(m[1]);
+          if (m[2] === "d") date = addDaysClient(d, n);
+          else if (m[2] === "w") date = addDaysClient(d, n * 7);
+          else if (m[2] === "mo") date = addMonthsClient(d, n);
+          else date = addMonthsClient(d, n * 12);
+        }
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      out.push({ date, label: offsetLabelClient(spec) });
+      prev = date;
+    }
+    return out.length ? out : null;
+  }
+
+  function isUnsafeNameTokenClient(tok) {
+    const t = String(tok || "").trim();
+    if (!t) return true;
+    if (/[{}<>]/.test(t)) return true;
+    if (/^example$/i.test(t)) return true;
+    if (/^(first_?name|last_?name|name|null|undefined|unknown|none)$/i.test(t)) return true;
+    if (/\d/.test(t)) return true;
+    if (t.replace(/[^A-Za-z]/g, "").length < 2) return true;
+    return !/[A-Za-z]/.test(t);
+  }
+
+  /** CRM-QA-v5-04: never display a raw ID / placeholder in "Check in with X?" / "Follow up with X?". */
+  function safeReasonLineClient(line) {
+    return String(line || "").replace(/\b(Check in|Follow up) with (.+?)\?/g, (all, verb, who) => {
+      const w = String(who).trim();
+      const first = w.split(/\s+/)[0] || "";
+      if (w === "them" || (!isUnsafeNameTokenClient(first) && !/[{}]/.test(w) && !/^EXAMPLE\b/i.test(w))) return all;
+      return verb + " with them?";
+    }).replace(/[{}]/g, "");
+  }
+
   function defaultCheckinsClient(kind, eventDate, missionaryType) {
     const d = eventDate || denverYmd(new Date());
     if (kind === "mission") {
@@ -2493,9 +2562,10 @@
     const startLabel = existing ? existing.label : (suggestion && suggestion.fact_text ? String(suggestion.fact_text).slice(0, 120) : ((note && note.note_text) ? String(note.note_text).slice(0, 120) : ""));
     let missionaryType = "elder";
 
+    const suggestionCheckins = (!existing && suggestion) ? checkinsFromOffsetsClient(suggestion.checkin_offsets, startDate) : null;
     let checkins = existing && Array.isArray(existing.schedule) && existing.schedule.length
       ? existing.schedule.map((s) => ({ date: s.date, label: s.label || "" }))
-      : defaultCheckinsClient(startKind, startDate, missionaryType);
+      : (suggestionCheckins || defaultCheckinsClient(startKind, startDate, missionaryType));
 
     const notePreviewHtml = note
       ? '<div class="life-note-preview">' + esc(String(note.noted_on || "").slice(5).replace("-", "/") + ' · "' + String(note.note_text || "").slice(0, 110) + '"') + "</div>"
@@ -2582,7 +2652,9 @@
         missionWrap.style.display = k === "mission" ? "" : "none";
         gentleNote.style.display = (k === "illness" || k === "loss") ? "" : "none";
         promiseHint.style.display = k === "promise" ? "" : "none";
-        checkins = defaultCheckinsClient(k, dateInp.value || denverYmd(new Date()), missionaryType);
+        const nd = dateInp.value || denverYmd(new Date());
+        const keepSuggestion = suggestionCheckins && suggestion && k === startKind;
+        checkins = (keepSuggestion && checkinsFromOffsetsClient(suggestion.checkin_offsets, nd)) || defaultCheckinsClient(k, nd, missionaryType);
         renderCheckins();
       }
 
