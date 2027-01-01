@@ -2015,7 +2015,56 @@ test('V5-C8: CRM-QA-v5-05 life.extract_pull redacts phones/emails in recent_cont
   assert.strictEqual(R('intl +44 20 7946 0958'), 'intl [phone]');
   assert.strictEqual(R('short 5550106 and 42'), 'short 5550106 and 42');
   assert.strictEqual(R('due 12/24/2026'), 'due 12/24/2026');
-  assert.strictEqual(R('see https://example.com/item/12345678901'), 'see https://example.com/item/12345678901');
+  assert.strictEqual(R('see https://example.com/item/12345678901'), 'see https://example.com/item/[phone]');
+});
+
+test('V5-C11: CRM-QA-v5-05 follow-up redacts dotted phones beside digits, extensions, and US phones in URLs', () => {
+  const { ctx, ss, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  const cases = [
+    ["'] | mobile: 801.555.0123 1234 direct '", "'] | mobile: [phone] 1234 direct '"],
+    ['Direct: 801.555.0123 5678', 'Direct: [phone] 5678'],
+    ['Direct:801.555.0123', 'Direct:[phone]'],
+    ['801.555.0123x1234', '[phone]'],
+    ['801.555.0123 x1234', '[phone]'],
+    ['801.555.0123 ext 1234', '[phone]'],
+    ['801.555.0123 ext. 12', '[phone]'],
+    ['801.555.0123 ext', '[phone] ext'],
+    ['Call 801.555.0123.', 'Call [phone].'],
+    ['12 801.555.0123', '12 [phone]'],
+    ['801.555.0123 801.555.0124', '[phone] [phone]'],
+    ['+1.801.555.0123 4321', '[phone]'],
+    ['1.801.555.0123 4321', '[phone] 4321'],
+    ['(801) 555.0123 4321', '[phone] 4321'],
+    ['801-555-0123 5555', '[phone] 5555'],
+    ['https://example.com/p/18015550123?x=1', 'https://example.com/p/[phone]?x=1'],
+    ['https://example.com/p/8015550123', 'https://example.com/p/[phone]'],
+    ['https://example.com/?tel=8015550123', 'https://example.com/?tel=[phone]']
+  ];
+  for (const [input, expected] of cases) {
+    assert.strictEqual(ctx.redactContactDetails_(input), expected, input);
+  }
+  const unchanged = [
+    '2026.12.24', '12.24.2026', '2026-12-24 19:44', '2026.12.24 19:44',
+    '2026-12-24T19:44:00-07:00', '09:24:31',
+    '$1,234.56', '$1,801,555.50', '12,500', '1801.555',
+    '1.2.3', 'v1.2.3', 'v1.801.555.0123', '10.20.30.40', '192.168.100.200',
+    '5550106', '12345', '7 people at 3',
+    'https://example.com/?q=aa-1234567-12345-12&x=1',
+    'https://example.com/a/99999999999?x=1',
+    'https://example.com/t/1798765432?x=1'
+  ];
+  for (const input of unchanged) {
+    assert.strictEqual(ctx.redactContactDetails_(input), input, input);
+  }
+
+  addV5Contact(ctx, ss, { contact_id: 'P-001', name: 'EXAMPLE Sam', first_name: 'Sam' });
+  const snippet = "EXAMPLE '] | mobile: 801.555.0123 1234 direct '";
+  ctx.appendRowsSafe_(ss.getSheetByName('RecentContext'), [['C-r9', 'P-001', 'Gmail', 'in', '2026-12-31T09:00:00-07:00', snippet, 'EXAMPLE signature']], 1, 0);
+  const res = ctx.dispatchApiRequest_({ action: 'life.extract_pull', draft_key: draftKey });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  const c = res.data.contacts.find(x => x.contact_id === 'P-001');
+  assert.strictEqual(c.recent_context[0].snippet, "EXAMPLE '] | mobile: [phone] 1234 direct '");
+  assert.strictEqual(String(ctx.readTable_(ss, 'RecentContext', 0)[0].snippet), snippet);
 });
 
 const QA_LABELS = {

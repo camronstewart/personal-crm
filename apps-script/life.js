@@ -1072,6 +1072,53 @@ function redactContactDetails_(text) {
     if (body.charAt(body.length - 1) === ')' && body.indexOf('(') === -1) { tail = ')'; body = body.slice(0, -1); }
     return pre + lead + '[phone]' + tail;
   });
+
+  // CRM-QA-v5-05 follow-up: the pass above can swallow a phone together with neighboring
+  // digits (e.g. "Mobile: 801.555.0123 1234") or miss a phone directly followed by x1234.
+  // Find each separated US phone on its own and leave the neighboring text intact.
+  var usRe = /(\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}/g;
+  var result = '';
+  var last = 0;
+  var m;
+  while ((m = usRe.exec(s)) !== null) {
+    var st = m.index;
+    var en = st + m[0].length;
+    var prev = st > 0 ? s.charAt(st - 1) : '';
+    var prev2 = st > 1 ? s.charAt(st - 2) : '';
+    var next = en < s.length ? s.charAt(en) : '';
+    var next2 = en + 1 < s.length ? s.charAt(en + 1) : '';
+    var badBefore = /[0-9$]/.test(prev) || (/[.+\-]/.test(prev) && /[0-9]/.test(prev2)) || prev === '+';
+    // Allow a separator-prefixed label, but do not take part of a longer dotted/dashed number.
+    var badAfter = /[0-9]/.test(next) || (/[.]/.test(next) && /[0-9]/.test(next2));
+    var rest = s.slice(en);
+    var ext = /^(?:[ ]?(?:x|ext\.?|extension)[ ]*:?[ ]*\d{1,6})(?![0-9A-Za-z])/i.exec(rest);
+    var extWord = /^(?:ext|extension)\b/i.test(rest);
+    if (!ext && !extWord && /[A-Za-z_]/.test(next)) badAfter = true;
+    if (/[A-Za-z_]/.test(prev) && prev !== '') {
+      // "v1..." style versions stay; ordinary punctuation labels are allowed.
+      badBefore = true;
+    }
+    if (badBefore || badAfter) {
+      usRe.lastIndex = st + 1;
+      continue;
+    }
+    if (ext) en += ext[0].length;
+    result += s.slice(last, st) + '[phone]';
+    last = en;
+    usRe.lastIndex = en;
+  }
+  s = result + s.slice(last);
+
+  // Bare 10-digit US numbers and 11-digit 1 + US numbers, including URL paths and queries.
+  // NANP area codes and exchanges start with 2-9, so Unix timestamps and other IDs stay.
+  s = s.replace(/(^|[^0-9A-Za-z_$.])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![0-9A-Za-z_])/g, function(all, pre, offset, str) {
+    var endPos = offset + all.length;
+    if (str.charAt(endPos) === '.' && /[0-9]/.test(str.charAt(endPos + 1))) return all;
+    return pre + '[phone]';
+  });
+
+  // Redact an explicit extension together with its phone number.
+  s = s.replace(/\[phone\][ ]?(?:x|ext\.?|extension)[ ]*:?[ ]*\d{1,6}(?![0-9A-Za-z])/gi, '[phone]');
   return s;
 }
 
