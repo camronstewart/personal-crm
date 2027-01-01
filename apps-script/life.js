@@ -213,8 +213,8 @@ function formatOffsetHuman_(spec, kind) {
 }
 
 function buildLifeEventReasonLine_(ev, contact, checkinN) {
-  var first = String((contact && (contact.first_name || contact.name)) || '').trim().split(/\s+/)[0] || 'them';
-  var label = String(ev.label || ev.kind || 'life event').trim();
+  var first = safeCheckinName_(contact);
+  var label = String(ev.label || ev.kind || 'life event').replace(/[{}]/g, '').trim();
   var offsets = [];
   try { offsets = JSON.parse(String(ev.checkin_offsets || '[]')); } catch (e) {}
   var n = Number(checkinN || ev.checkin_n || 1);
@@ -232,37 +232,64 @@ function buildLifeEventReasonLine_(ev, contact, checkinN) {
 }
 
 var GENTLE_LOSS_TEMPLATES = [
-  '{greet} been thinking about you since {subject}. No need to reply, just wanted you to know I care.',
-  'Thinking of you today{comma_first}, especially with {subject}. Wishing you and your family peace and comfort.',
-  '{greet} you\'ve been on my mind since {subject}. Just wanted to check in gently and let you know I\'m here.',
-  'Just a quiet note to say I\'m thinking of you{comma_first} with {subject}. Hope you\'re feeling supported today.',
-  '{greet} sending love to you and your family since {subject}. Always here if you want to talk or just sit.'
+  '{greet} I\'ve been thinking about you and your family. How are you holding up?',
+  '{greet} you and your family have been on my mind. No need to reply, just wanted you to know I care.',
+  '{greet} just wanted to check in gently and let you know I\'m here for you and your family.',
+  'Thinking of you and your family today{comma_first}. Wishing you peace and comfort.',
+  '{greet} sending love to you and your family. I\'m always here if you want to talk or just sit.'
 ];
 
 var GENTLE_ILLNESS_TEMPLATES = [
-  '{greet} been thinking about you since {subject}. How are you holding up?',
-  '{greet} just checking in on you since {subject}. No need to reply, just hoping today feels a little easier.',
-  '{greet} you\'ve been on my mind with {subject}. Let me know if there\'s anything practical I can help with.',
-  'Thinking of you today{comma_first} with {subject}. Wishing you steady strength and rest.',
-  '{greet} wanted to check in on how you\'re doing with {subject}. Here whenever you feel up to talking.'
+  '{greet} been thinking about you. How are you feeling after {subject}?',
+  '{greet} just checking in on you. No need to reply, just hoping today feels a little easier.',
+  '{greet} you\'ve been on my mind. Let me know if there\'s anything practical I can help with.',
+  'Thinking of you today{comma_first}. Wishing you steady strength and rest.',
+  '{greet} wanted to check in and see how you\'re doing. Here whenever you feel up to talking.'
 ];
+
+function isUnsafeNameToken_(tok) {
+  var t = String(tok || '').trim();
+  if (!t) return true;
+  if (/[{}<>]/.test(t)) return true;
+  if (/^example$/i.test(t)) return true;
+  if (/^(first_?name|last_?name|name|null|undefined|unknown|none|n\/a)$/i.test(t)) return true;
+  if (/\d/.test(t)) return true;
+  if (t.replace(/[^A-Za-z]/g, '').length < 2) return true;
+  if (!/[A-Za-z]/.test(t)) return true;
+  return false;
+}
 
 function safeFirstName_(contact) {
   var raw = String((contact && contact.first_name) || '').trim();
   if (!raw && contact && contact.name) {
-    raw = String(contact.name).replace(/^EXAMPLE\s+/i, '').trim().split(/\s+/)[0] || '';
+    raw = String(contact.name).trim().split(/\s+/).filter(function(w) { return !/^example$/i.test(w); })[0] || '';
   }
-  raw = raw.replace(/^EXAMPLE\s+/i, '').trim();
-  // Reject blank, raw IDs (P-001, I2, C12), numbers, or placeholder braces
-  if (!raw) return '';
-  if (/^[A-Za-z]-?\d+$/.test(raw) || /^\d+$/.test(raw) || /[{}]/.test(raw)) return '';
-  if (!/[A-Za-z]/.test(raw)) return '';
+  raw = raw.replace(/^EXAMPLE\s+/i, '').trim().split(/\s+/)[0] || '';
+  if (isUnsafeNameToken_(raw)) return '';
   return raw;
 }
 
+/**
+ * CRM-QA-v5-04: name for the reason line. Safe first name, else a safe display-name
+ * first word, else 'them'. Never an ID, placeholder, braces, or EXAMPLE.
+ */
+function safeCheckinName_(contact) {
+  var first = safeFirstName_(contact);
+  if (first) return first;
+  var words = String((contact && contact.name) || '').trim().split(/\s+/);
+  for (var i = 0; i < words.length; i++) {
+    if (/^example$/i.test(words[i])) continue;
+    if (!isUnsafeNameToken_(words[i])) return words[i];
+    break;
+  }
+  return 'them';
+}
+
 function cleanEventSubject_(label) {
-  var s = String(label || '').replace(/^EXAMPLE\s+/i, '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
-  return s || 'everything going on';
+  var s = String(label || '').replace(/^EXAMPLE\s+/i, '').replace(/\{[^}]*\}/g, '').replace(/[{}]/g, '');
+  s = s.replace(/\bP-\d+\b/g, '').replace(/\s+/g, ' ').replace(/\s+([.,?!])/g, '$1').trim();
+  s = s.replace(/[.!?,;:]+$/, '').trim();
+  return s;
 }
 
 function parseMissionLabel_(subject) {
@@ -274,13 +301,57 @@ function parseMissionLabel_(subject) {
   return { person: '', place: '' };
 }
 
-function normalizeSubjectPhrase_(subject, kind) {
-  var s = cleanEventSubject_(subject);
-  if (kind === 'loss' || kind === 'illness') {
-    if (/^(the|his|her|their|your|my|a|an)\s+/i.test(s)) return s.charAt(0).toLowerCase() + s.slice(1);
-    if (/^(passing|loss|surgery|hospital|recovery|diagnosis|chemo|treatment)/i.test(s)) return 'the ' + s.charAt(0).toLowerCase() + s.slice(1);
+function lowerFirstUnlessName_(s) {
+  // Keep capitalization for likely proper nouns is not needed mid-sentence for event labels;
+  // lowercase the first letter unless the word is "I".
+  if (!s) return s;
+  if (/^I(\b|')/.test(s)) return s;
+  return s.charAt(0).toLowerCase() + s.slice(1);
+}
+
+/** "new job at Wasatch Tech" -> "the new job at Wasatch Tech"; keeps an existing article. */
+function withTheArticle_(label) {
+  var s = cleanEventSubject_(label);
+  if (!s) return '';
+  var m = /^(the|a|an)\s+(.*)$/i.exec(s);
+  if (m) return 'the ' + m[2];
+  if (/^(my|your|our|his|her|their)\s+/i.test(s)) return lowerFirstUnlessName_(s);
+  return 'the ' + lowerFirstUnlessName_(s);
+}
+
+var PROMISE_VERBS_ = /^(?:to\s+)?(?:send|sending|bring|bringing|give|giving|call|calling|email|text|mail|lend|loan|share|drop\s+off|drop\s+by|get|buy|pick\s+up|return|deliver|pass\s+along|forward|show|tell|introduce|invite|help(?:\s+with)?|follow\s+up(?:\s+(?:on|about|with))?|check\s+in(?:\s+(?:on|about|with))?|remind)\b\s*(.*)$/i;
+
+/** Promise label -> the thing itself: "send the book" -> "the book". */
+function promiseThing_(label) {
+  var s = cleanEventSubject_(label);
+  s = s.replace(/^(?:i\s+)?(?:promised|promise)\s+(?:to\s+)?/i, '').trim();
+  var m = PROMISE_VERBS_.exec(s);
+  if (m) {
+    s = String(m[1] || '').trim();
+    s = s.replace(/^(?:you|him|her|them)\s+/i, '').trim();
   }
-  return s;
+  if (/^(?:him|her|them|you|me|us|it)$/i.test(s)) s = '';
+  if (!s) return '';
+  if (/^(the|a|an|my|your|our|that|this)\s+/i.test(s)) return lowerFirstUnlessName_(s);
+  return 'the ' + lowerFirstUnlessName_(s);
+}
+
+/** Custom label as a noun phrase: "new calling" -> "your new calling". */
+function customTopic_(label) {
+  var s = cleanEventSubject_(label);
+  if (!s) return '';
+  if (PROMISE_VERBS_.test(s) && !/^new\b/i.test(s)) return '';
+  if (/^(the|a|an|my|your|our)\s+/i.test(s)) return lowerFirstUnlessName_(s).replace(/^a\s+/i, 'the ');
+  if (/^new\b/i.test(s)) return 'your ' + lowerFirstUnlessName_(s);
+  return 'the ' + lowerFirstUnlessName_(s);
+}
+
+function illnessSubject_(label) {
+  var s = cleanEventSubject_(label);
+  if (!s) return '';
+  s = s.replace(/^(?:his|her|their)\s+/i, 'your ');
+  if (/^(the|a|an|your|my)\s+/i.test(s)) return lowerFirstUnlessName_(s).replace(/^a\s+/i, 'the ');
+  return 'the ' + lowerFirstUnlessName_(s);
 }
 
 function buildLifeEventDraft_(ev, contact, channel, checkinN) {
@@ -300,7 +371,10 @@ function buildLifeEventDraft_(ev, contact, channel, checkinN) {
   if (tone === 'gentle' || kind === 'loss' || kind === 'illness') {
     var pool = kind === 'loss' ? GENTLE_LOSS_TEMPLATES : GENTLE_ILLNESS_TEMPLATES;
     var tpl = pool[Math.abs(seed) % pool.length];
-    var subjPhrase = normalizeSubjectPhrase_(rawLabel, kind);
+    // Loss never echoes the label (it can carry third-person pronouns like "his father").
+    var ill = illnessSubject_(rawLabel);
+    var subjPhrase = ill || 'everything';
+    if (kind !== 'loss' && !ill) tpl = '{greet} been thinking about you. How are you feeling?';
     text = tpl
       .replace(/\{greet\}/g, greetHi)
       .replace(/\{comma_first\}/g, commaFirst)
@@ -326,7 +400,7 @@ function buildLifeEventDraft_(ev, contact, channel, checkinN) {
     } else if (parsed.person) {
       text = greetHey + ' can\'t believe it\'s been ' + span + ' since ' + parsed.person + ' left on the mission. How\'s it going?';
     } else {
-      text = greetHey + ' can\'t believe it\'s been ' + span + ' already with ' + rawLabel + '. How\'s it going?';
+      text = greetHey + ' can\'t believe it\'s been ' + span + ' already' + (rawLabel ? ' with ' + rawLabel : '') + '. How\'s it going?';
     }
     subject = 'Checking in';
   } else if (kind === 'baby') {
@@ -334,28 +408,42 @@ function buildLifeEventDraft_(ev, contact, channel, checkinN) {
     try { bOffsets = JSON.parse(String(ev.checkin_offsets || '[]')); } catch (e) {}
     var bSpan = formatOffsetHuman_(bOffsets[n - 1], kind);
     text = bSpan === 'first birthday'
-      ? (greetHey + ' can\'t believe it\'s already the first birthday (' + rawLabel + '). How\'s the little one doing?')
-      : (greetHey + ' been thinking about you guys since ' + rawLabel + '. How\'s the little one doing?');
+      ? (greetHey + ' can\'t believe it\'s already the first birthday. How\'s the little one doing?')
+      : (greetHey + ' how are you and the baby doing?');
     subject = 'Checking in on the family';
   } else if (kind === 'job') {
-    text = greetHey + ' how\'s ' + rawLabel + ' going so far? Hope you\'re loving it.';
-    subject = 'How\'s the new role going?';
+    var jobPhrase = withTheArticle_(rawLabel);
+    text = jobPhrase
+      ? (greetHey + ' how\'s ' + jobPhrase + ' going? Hope you\'re loving it.')
+      : (greetHey + ' how\'s the new job going? Hope you\'re loving it.');
+    subject = 'How\'s the new job going?';
   } else if (kind === 'move') {
-    text = greetHey + ' how are you settling in since ' + rawLabel + '? Hope it\'s starting to feel like home.';
+    var mv = /^(?:the\s+|a\s+)?(?:move|moved|moving)\s+to\s+(.+)$/i.exec(rawLabel);
+    if (mv) {
+      text = greetHey + ' how\'s the move to ' + mv[1].trim() + ' treating you? Hope it\'s starting to feel like home.';
+    } else {
+      text = greetHey + ' how are you settling in? Hope it\'s starting to feel like home.';
+    }
     subject = 'Checking in on the move';
   } else if (kind === 'wedding') {
-    text = greetHey + ' thinking of you guys since ' + rawLabel + '. How\'s married life been?';
+    text = greetHey + ' how\'s married life treating you?';
     subject = 'Checking in';
   } else if (kind === 'promise') {
-    text = greetHey + ' just following up on ' + rawLabel + '.';
+    var thing = promiseThing_(rawLabel);
+    text = thing
+      ? (greetHey + ' I didn\'t forget about ' + thing + '.')
+      : (greetHey + ' I didn\'t forget about what I promised.');
     subject = 'Following up';
   } else {
-    text = greetHey + ' been thinking of you with ' + rawLabel + '. How have things been?';
+    var topic = customTopic_(rawLabel);
+    text = topic
+      ? (greetHey + ' just thinking about you and wanted to check in on ' + topic + '. How\'s it going?')
+      : (greetHey + ' just thinking about you and wanted to check in. How\'s it going?');
     subject = 'Checking in';
   }
 
-  text = text.replace(/[{}]/g, '').replace(/\s{2,}/g, ' ').trim();
-  if (tone === 'gentle') {
+  text = text.replace(/[{}]/g, '').replace(/\s+([,.?!])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+  if (tone === 'gentle' || kind === 'loss' || kind === 'illness') {
     text = stripExclamationMarks_(text);
     subject = stripExclamationMarks_(subject);
   }
@@ -434,13 +522,25 @@ function handleLifeSave_(ss, actor, req) {
   var todayYmd = formatDateMt_(now);
   var nowIso = formatIsoMt_(now);
 
+  // CRM-QA-v5-06: a suggestion_id must exist, belong to this contact, be a life_event suggestion, and be pending.
+  var linkedSuggestion = null;
+  var reqSuggestionId = String(r.suggestion_id || '').trim();
+  if (reqSuggestionId) {
+    linkedSuggestion = validateLifeSuggestionLink_(ss, reqSuggestionId, r.contact_id);
+  }
+
   var kind = normalizeLifeKind_(r.kind);
   var label = String(r.label || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!label) throw makeError_('VALIDATION', 'label is required');
   if (label.length > LIFE_LABEL_MAX) label = label.slice(0, LIFE_LABEL_MAX).trim();
 
   var eventDate = normalizeYmdStrict_(r.event_date || todayYmd, 'event_date');
-  var offsets = parseOffsetsInput_(r.checkin_offsets, kind, eventDate, {
+  // CRM-QA-v5-03: if the client sends no check-ins but links a suggestion that has them, use the suggestion's.
+  var offsetsInput = r.checkin_offsets;
+  if (linkedSuggestion && isEmptyOffsetsInput_(offsetsInput) && String(linkedSuggestion.checkin_offsets || '').trim() && String(linkedSuggestion.checkin_offsets).indexOf('NaN') === -1) {
+    offsetsInput = String(linkedSuggestion.checkin_offsets);
+  }
+  var offsets = parseOffsetsInput_(offsetsInput, kind, eventDate, {
     missionary_type: r.missionary_type,
     homecoming_date: r.homecoming_date
   });
@@ -504,25 +604,20 @@ function handleLifeSave_(ss, actor, req) {
     created_at: nowIso,
     updated_at: nowIso,
     tone: tone,
-    source_suggestion_id: String(r.suggestion_id || '').trim()
+    source_suggestion_id: linkedSuggestion ? String(linkedSuggestion.suggestion_id) : ''
   };
   appendRowsSafe_(sh, [rowToArray_('LifeEvents', rec)], 1, 0);
 
-  if (rec.source_suggestion_id) {
-    try {
-      var sugRow = findSuggestionRow_(ss, rec.source_suggestion_id);
-      if (String(sugRow.status || 'pending') === 'pending') {
-        var sugSh = getTab_(ss, 'NoteSuggestions');
-        sugSh.getRange(sugRow._row, 7).setValue('accepted');
-        sugSh.getRange(sugRow._row, 9).setValue(nowIso);
-      }
-    } catch (e) {}
+  if (linkedSuggestion) {
+    var sugSh = getTab_(ss, 'NoteSuggestions');
+    sugSh.getRange(linkedSuggestion._row, 7).setValue('accepted');
+    sugSh.getRange(linkedSuggestion._row, 9).setValue(nowIso);
   }
 
   writeAudit_(ss, actor, 'life.save', r.request_id || '', 'life_event', eventId, null, {
     contact_id: rec.contact_id, kind: kind, label: label, next_checkin_on: rec.next_checkin_on, checkin_n: rec.checkin_n, status: rec.status
   }, 'ok');
-  return { event: formatLifeEventPublic_(rec), created: true };
+  return { event: formatLifeEventPublic_(rec), created: true, suggestion_linked: Boolean(linkedSuggestion) };
 }
 
 /**
@@ -886,7 +981,7 @@ function handleLifeExtractPull_(ss, req) {
 
     var remember = publicContactRemember_(c);
     // Privacy: strictly NO phone_raw, phone_e164, alt_phones_e164, email, alt_emails
-    items.push({
+    items.push(redactLifeExtractContact_({
       contact_id: cid,
       name: String(c.name || ''),
       first_name: safeFirstName_(c),
@@ -900,7 +995,7 @@ function handleLifeExtractPull_(ss, req) {
       recent_context: rCtx,
       active_life_events: activeLifeByCid[cid] || [],
       existing_life_suggestion_keys: sugKeysByCid[cid] || []
-    });
+    }));
   }
 
   return {
@@ -911,4 +1006,141 @@ function handleLifeExtractPull_(ss, req) {
     remaining_today: Math.max(0, 5 - todayLifeSugCount),
     contacts: items
   };
+}
+
+
+function isEmptyOffsetsInput_(raw) {
+  if (raw === undefined || raw === null) return true;
+  if (Array.isArray(raw)) return raw.length === 0;
+  var s = String(raw).trim();
+  if (!s || s === '[]') return true;
+  return false;
+}
+
+/**
+ * CRM-QA-v5-06 (Arwen): reject life.save when suggestion_id does not name a pending
+ * life_event suggestion for the same contact. Throws before anything is written.
+ */
+function validateLifeSuggestionLink_(ss, suggestionId, contactId) {
+  var rows = readTable_(ss, 'NoteSuggestions', 0);
+  var sug = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].suggestion_id) === String(suggestionId)) { sug = rows[i]; break; }
+  }
+  if (!sug) {
+    throw makeError_('VALIDATION', 'suggestion_mismatch: suggestion not found: ' + suggestionId);
+  }
+  if (String(sug.contact_id) !== String(contactId || '')) {
+    throw makeError_('VALIDATION', 'suggestion_mismatch: suggestion belongs to a different contact');
+  }
+  if (String(sug.field_hint || '') !== 'life_event') {
+    throw makeError_('VALIDATION', 'suggestion_mismatch: suggestion is not a life_event suggestion');
+  }
+  if (String(sug.status || 'pending') !== 'pending') {
+    throw makeError_('VALIDATION', 'suggestion_mismatch: suggestion is already ' + sug.status);
+  }
+  return sug;
+}
+
+/**
+ * CRM-QA-v5-05: redact emails and phone-like numbers from bot-facing free text.
+ * Response-only; the Sheet is never modified.
+ */
+function redactContactDetails_(text) {
+  var s = String(text == null ? '' : text);
+  if (!s) return s;
+  s = s.replace(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, '[email]');
+  s = s.replace(/(^|[^\w\/.:@+-])(\+?\(?\d[\d\s().-]*\d\)?)(?![\w\/]|[.-]\d)/g, function(all, pre, cand, offset, str) {
+    var digits = cand.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) return all;
+    var core = cand.replace(/^\+/, '').trim();
+    // Dates: 2026-12-24, 12/24/2026, 2026.12.24, and a date followed by a time (2026-12-24 19:44)
+    if (/^\(?\d{4}[-.\/]\d{1,2}[-.\/]\d{1,2}/.test(cand)) return all;
+    if (/^\d{1,2}[-.\/]\d{1,2}[-.\/]\d{2,4}$/.test(core)) return all;
+    var before = str.slice(Math.max(0, offset + pre.length - 8), offset + pre.length);
+    if (/(?:https?:|www\.)$/i.test(before) || /[\/=]$/.test(before)) return all;
+    var plus = cand.charAt(0) === '+';
+    var grouped = /^\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}$/.test(core) || /^\(\d{3}\)\s?\d{3}[\s.-]?\d{4}$/.test(core);
+    var intl = plus && digits.length >= 8;
+    var plain = /^\d{10,11}$/.test(core);
+    if (!(grouped || intl || plain)) return all;
+    var lead = '';
+    var body = cand;
+    // keep an opening paren that is not part of "(801)"
+    if (body.charAt(0) === '(' && !/^\(\d{3}\)/.test(body)) { lead = '('; body = body.slice(1); }
+    var tail = '';
+    if (body.charAt(body.length - 1) === ')' && body.indexOf('(') === -1) { tail = ')'; body = body.slice(0, -1); }
+    return pre + lead + '[phone]' + tail;
+  });
+
+  // CRM-QA-v5-05 follow-up: the pass above can swallow a phone together with neighboring
+  // digits (e.g. "Mobile: 801.555.0123 1234") or miss a phone directly followed by x1234.
+  // Find each separated US phone on its own and leave the neighboring text intact.
+  var usRe = /(\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}/g;
+  var result = '';
+  var last = 0;
+  var m;
+  while ((m = usRe.exec(s)) !== null) {
+    var st = m.index;
+    var en = st + m[0].length;
+    var prev = st > 0 ? s.charAt(st - 1) : '';
+    var prev2 = st > 1 ? s.charAt(st - 2) : '';
+    var next = en < s.length ? s.charAt(en) : '';
+    var next2 = en + 1 < s.length ? s.charAt(en + 1) : '';
+    var badBefore = /[0-9$]/.test(prev) || (/[.+\-]/.test(prev) && /[0-9]/.test(prev2)) || prev === '+';
+    // Allow a separator-prefixed label, but do not take part of a longer dotted/dashed number.
+    var badAfter = /[0-9]/.test(next) || (/[.]/.test(next) && /[0-9]/.test(next2));
+    var rest = s.slice(en);
+    var ext = /^(?:[ ]?(?:x|ext\.?|extension)[ ]*:?[ ]*\d{1,6})(?![0-9A-Za-z])/i.exec(rest);
+    var extWord = /^(?:ext|extension)\b/i.test(rest);
+    if (!ext && !extWord && /[A-Za-z_]/.test(next)) badAfter = true;
+    if (/[A-Za-z_]/.test(prev) && prev !== '') {
+      // "v1..." style versions stay; ordinary punctuation labels are allowed.
+      badBefore = true;
+    }
+    if (badBefore || badAfter) {
+      usRe.lastIndex = st + 1;
+      continue;
+    }
+    if (ext) en += ext[0].length;
+    result += s.slice(last, st) + '[phone]';
+    last = en;
+    usRe.lastIndex = en;
+  }
+  s = result + s.slice(last);
+
+  // Bare 10-digit US numbers and 11-digit 1 + US numbers, including URL paths and queries.
+  // NANP area codes and exchanges start with 2-9, so Unix timestamps and other IDs stay.
+  s = s.replace(/(^|[^0-9A-Za-z_$.])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![0-9A-Za-z_])/g, function(all, pre, offset, str) {
+    var endPos = offset + all.length;
+    if (str.charAt(endPos) === '.' && /[0-9]/.test(str.charAt(endPos + 1))) return all;
+    return pre + '[phone]';
+  });
+
+  // Redact an explicit extension together with its phone number.
+  s = s.replace(/\[phone\][ ]?(?:x|ext\.?|extension)[ ]*:?[ ]*\d{1,6}(?![0-9A-Za-z])/gi, '[phone]');
+  return s;
+}
+
+function redactLifeExtractContact_(item) {
+  var out = item;
+  var textFields = ['name', 'first_name', 'spouse_name', 'kids', 'spouse_kids', 'how_we_know'];
+  for (var i = 0; i < textFields.length; i++) {
+    if (typeof out[textFields[i]] === 'string') out[textFields[i]] = redactContactDetails_(out[textFields[i]]);
+  }
+  if (Array.isArray(out.tags)) out.tags = out.tags.map(function(t) { return redactContactDetails_(t); });
+  out.recent_notes = (out.recent_notes || []).map(function(n) {
+    return { note_id: n.note_id, noted_on: n.noted_on, note_text: redactContactDetails_(n.note_text), created_at: n.created_at, archived: n.archived };
+  });
+  out.recent_context = (out.recent_context || []).map(function(c) {
+    var copy = {};
+    for (var k in c) if (Object.prototype.hasOwnProperty.call(c, k)) copy[k] = c[k];
+    copy.snippet = redactContactDetails_(c.snippet);
+    copy.subject = redactContactDetails_(c.subject);
+    return copy;
+  });
+  out.active_life_events = (out.active_life_events || []).map(function(e) {
+    return { event_id: e.event_id, kind: e.kind, label: redactContactDetails_(e.label), event_date: e.event_date, next_checkin_on: e.next_checkin_on };
+  });
+  return out;
 }
