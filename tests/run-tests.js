@@ -7,7 +7,7 @@ const { MockSpreadsheet, createGasEnv } = require('./gas-mock');
 const APPS_DIR = path.resolve(__dirname, '../apps-script');
 const SRC_FILES = [
   'util.js', 'context.js', 'notes.js', 'holidays.js', 'auth.js', 'contacts.js', 'touches.js',
-  'drafts.js', 'groups.js', 'queue.js', 'gmailsync.js', 'calsync.js',
+  'drafts.js', 'groups.js', 'life.js', 'queue.js', 'gmailsync.js', 'calsync.js',
   'shortlist.js', 'calc.js', 'setup.js', 'triggers.js', 'api.js'
 ];
 
@@ -605,7 +605,7 @@ test('V2-03: gmailsync extracts bounded Gmail snippets into RecentContext with i
   assert.strictEqual(map['P-010'][1].snippet, 'Are you still up for skiing next week?');
 });
 
-test('V2-04: doGet schema_version=5, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
+test('V2-04: doGet schema_version=6, draft.pull/propose manual protection, today.get/contact.get recent_context, queue.reset_draft', () => {
   const ss = buildTestSheet();
   const pepper = 'test-pepper';
   const syncKey = 'sync-secret-123';
@@ -623,7 +623,7 @@ test('V2-04: doGet schema_version=5, draft.pull/propose manual protection, today
   // Check schema_version === 2
   const getResp = JSON.parse(ctx.doGet().text);
   assert.strictEqual(getResp.ok, true);
-  assert.strictEqual(getResp.data.schema_version, 5);
+  assert.strictEqual(getResp.data.schema_version, 6);
 
   // Add contact + queue items (one template, one manual)
   ctx.appendRowsSafe_(ss.getSheetByName('Contacts'), [
@@ -1487,6 +1487,213 @@ test('V5-A7: group.update_member, group.add_back, group.close, touch logging, dr
   assert.strictEqual(addBack.ok, true);
   assert.strictEqual(addBack.data.reopened, true);
   assert.strictEqual(ctx.readTable_(ss, 'GroupNudges', 0)[0].status, 'open');
+});
+
+
+
+
+// ---------- v5 Phase B: Manual Life-Event Nudges (AC-L1 .. AC-L5) ----------
+
+test('V5-B1: setup() Phase B migration is idempotent, creates LifeEvents & DraftQueue col 17 event_id, throws SCHEMA on mismatch', () => {
+  const { ss, ctx } = makeV3Ctx('2027-01-01T08:00:00-07:00');
+  ctx.setup();
+  assert.ok(ss.getSheetByName('LifeEvents'));
+  assert.strictEqual(ss.getSheetByName('DraftQueue').getRange(1, 17).getValue(), 'event_id');
+  // Second run changes nothing
+  ctx.setup();
+  assert.strictEqual(ss.getSheetByName('DraftQueue').getRange(1, 17).getValue(), 'event_id');
+  // Header mismatch throws SCHEMA
+  ss.getSheetByName('DraftQueue').getRange(1, 17).setValue('bad_col');
+  let threw = false;
+  try { ctx.ensureV5Schema_(ss); } catch (e) { threw = e.crmCode === 'SCHEMA'; }
+  assert.strictEqual(threw, true);
+});
+
+test('V5-B2: AC-L1 & AC-L3 Mission event dated 2026-10-01 fires on 2026-11-01, 2027-01-01, 2027-10-01, and homecoming once each; Done advances & closes on last', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2026-10-02T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-MIS', name: 'EXAMPLE Ric', first_name: 'Ric', holiday_override: 'NONE', last_touched_at: '2026-10-01T10:00:00-07:00' });
+
+  const saved = ctx.dispatchApiRequest_({
+    action: 'life.save', session: sess.session,
+    contact_id: 'P-MIS', kind: 'mission', label: 'Josh mission to Brazil',
+    event_date: '2026-10-01', missionary_type: 'elder'
+  });
+  assert.strictEqual(saved.ok, true);
+  const ev = saved.data.event;
+  assert.strictEqual(ev.checkin_n, 1);
+  assert.strictEqual(ev.next_checkin_on, '2026-11-01');
+  assert.strictEqual(ev.schedule.map(s => s.date).join(','), '2026-11-01,2027-01-01,2027-10-01,2028-10-01');
+
+  const expectedDates = ['2026-11-01', '2027-01-01', '2027-10-01', '2028-10-01'];
+  for (let idx = 0; idx < expectedDates.length; idx++) {
+    const dt = expectedDates[idx];
+    ctx.nowDate_ = () => new Date(dt + 'T07:00:00-07:00');
+    const sCur = ctx.mintDeviceSession_(ss, 'owner@example.com', 'Test iPhone', false);
+    ctx.dispatchApiRequest_({ action: 'queue.build', session: sCur.session, override_date: dt + 'T07:00:00-07:00' });
+    // Running queue.build a second time the same day creates zero duplicates
+    ctx.dispatchApiRequest_({ action: 'queue.build', session: sCur.session, override_date: dt + 'T07:00:00-07:00' });
+
+    const today = ctx.dispatchApiRequest_({ action: 'today.get', session: sCur.session });
+    const lifeCards = today.data.items.filter(it => it.contact_id === 'P-MIS' && it.trigger_type === 'life_event');
+    assert.strictEqual(lifeCards.length, 1, 'Expected 1 life card on ' + dt);
+    assert.strictEqual(lifeCards[0].life_event.checkin_n, idx + 1);
+
+    // Done advances check-in without logging a touch (AC-L3)
+    const touchesBefore = ctx.readTable_(ss, 'TouchLog', 0).length;
+    const doneRes = ctx.dispatchApiRequest_({ action: 'life.done', session: sCur.session, queue_id: lifeCards[0].queue_id, override_date: dt + 'T08:00:00-07:00' });
+    assert.strictEqual(doneRes.ok, true);
+    assert.strictEqual(ctx.readTable_(ss, 'TouchLog', 0).length, touchesBefore);
+    if (idx < expectedDates.length - 1) {
+      assert.strictEqual(doneRes.data.event.checkin_n, idx + 2);
+      assert.strictEqual(doneRes.data.event.next_checkin_on, expectedDates[idx + 1]);
+      assert.strictEqual(doneRes.data.event.status, 'active');
+    } else {
+      assert.strictEqual(doneRes.data.event.status, 'done');
+      assert.strictEqual(doneRes.data.event.next_checkin_on, '');
+    }
+  }
+});
+
+test('V5-B3: AC-L2 Snooze +1w keeps same checkin_n, hides until +7d, does not set contact snoozed_until', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-SNZ-L', name: 'EXAMPLE Sam', first_name: 'Sam', holiday_override: 'NONE', last_touched_at: '2026-12-20T10:00:00-07:00' });
+
+  ctx.dispatchApiRequest_({
+    action: 'life.save', session: sess.session,
+    contact_id: 'P-SNZ-L', kind: 'job', label: 'New VP role', event_date: '2026-12-01'
+  });
+  ctx.dispatchApiRequest_({ action: 'queue.build', session: sess.session, override_date: '2027-01-01T08:00:00-07:00' });
+  const t1 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session });
+  const card = t1.data.items.find(it => it.contact_id === 'P-SNZ-L');
+  assert.ok(card);
+  assert.strictEqual(card.life_event.checkin_n, 1);
+
+  const snz = ctx.dispatchApiRequest_({ action: 'life.snooze', session: sess.session, queue_id: card.queue_id, period: '1w', override_date: '2027-01-01T08:00:00-07:00' });
+  assert.strictEqual(snz.ok, true);
+  assert.strictEqual(snz.data.snoozed_until, '2027-01-08');
+
+  // Contact snoozed_until stays blank
+  const cRow = ctx.readTable_(ss, 'Contacts', 0).find(c => c.contact_id === 'P-SNZ-L');
+  assert.strictEqual(String(cRow.snoozed_until || ''), '');
+
+  // Hidden on Jan 7
+  ctx.nowDate_ = () => new Date('2027-01-07T08:00:00-07:00');
+  ctx.refreshCalc_(ss);
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.some(it => it.contact_id === 'P-SNZ-L'), false);
+
+  // Reappears on Jan 8 with same checkin_n = 1
+  ctx.nowDate_ = () => new Date('2027-01-08T08:00:00-07:00');
+  ctx.refreshCalc_(ss);
+  const t8 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.find(it => it.contact_id === 'P-SNZ-L');
+  assert.ok(t8);
+  assert.strictEqual(t8.life_event.checkin_n, 1);
+});
+
+test('V5-B4: AC-L4 Birthday + life event same day shows ONLY birthday; life event shows next day', () => {
+  const { ss, ctx, sess } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-BDL', name: 'EXAMPLE Dana', first_name: 'Dana', birthday: '1990-01-01', last_touched_at: '2026-12-20T10:00:00-07:00' });
+
+  ctx.dispatchApiRequest_({
+    action: 'life.save', session: sess.session,
+    contact_id: 'P-BDL', kind: 'move', label: 'Moved to Provo', event_date: '2026-12-18'
+  });
+  ctx.dispatchApiRequest_({ action: 'queue.build', session: sess.session, override_date: '2027-01-01T08:00:00-07:00' });
+
+  const t1 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.filter(it => it.contact_id === 'P-BDL');
+  assert.strictEqual(t1.length, 1);
+  assert.strictEqual(t1[0].trigger_type, 'birthday');
+
+  // Next day (Jan 2): birthday expires, life event fires!
+  ctx.nowDate_ = () => new Date('2027-01-02T08:00:00-07:00');
+  ctx.dispatchApiRequest_({ action: 'queue.build', session: sess.session, override_date: '2027-01-02T08:00:00-07:00' });
+  const t2 = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.filter(it => it.contact_id === 'P-BDL');
+  assert.strictEqual(t2.length, 1);
+  assert.strictEqual(t2[0].trigger_type, 'life_event');
+});
+
+test('V5-B5: AC-L5 Gentle tone for loss & illness — 5 loss samples have 0 exclamation points; draft.propose strips ! on gentle rows', () => {
+  const { ss, ctx, sess, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  for (let i = 1; i <= 5; i++) {
+    const cid = 'P-LOSS-' + i;
+    addV5Contact(ctx, ss, { contact_id: cid, name: 'EXAMPLE Friend ' + i, first_name: 'Friend' + i, holiday_override: 'NONE', last_touched_at: '2026-12-20T10:00:00-07:00' });
+    const s = ctx.dispatchApiRequest_({
+      action: 'life.save', session: sess.session,
+      contact_id: cid, kind: 'loss', label: 'Passing of father ' + i, event_date: '2026-12-25'
+    });
+    assert.strictEqual(s.data.event.tone, 'gentle');
+  }
+  ctx.dispatchApiRequest_({ action: 'queue.build', session: sess.session, override_date: '2027-01-01T08:00:00-07:00' });
+
+  const pull = ctx.dispatchApiRequest_({ action: 'draft.pull', key: draftKey });
+  assert.strictEqual(pull.ok, true);
+  const lossItems = pull.data.items.filter(it => it.life_event_kind === 'loss');
+  assert.strictEqual(lossItems.length, 5);
+  lossItems.forEach(it => {
+    assert.strictEqual(it.tone, 'gentle');
+    assert.strictEqual(it.current_draft_text.includes('!'), false, 'Gentle loss draft must not have !: ' + it.current_draft_text);
+  });
+
+  // draft.propose strips ! from gentle rows
+  const prop = ctx.dispatchApiRequest_({
+    action: 'draft.propose', key: draftKey,
+    items: [{ queue_id: lossItems[0].queue_id, draft_text: 'Thinking of you!! Sending peace!' }]
+  });
+  assert.strictEqual(prop.ok, true);
+  const qRow = ctx.readTable_(ss, 'DraftQueue', 0).find(q => q.queue_id === lossItems[0].queue_id);
+  assert.strictEqual(qRow.draft_text.includes('!'), false);
+});
+
+test('V5-B6: Synced incoming & outgoing touches NEVER auto-close life_event; talked_recently flag set; Promise weekly; End; Undo; RBAC', () => {
+  const { ss, ctx, sess, syncKey, draftKey } = makeV5Ctx('2027-01-01T08:00:00-07:00');
+  addV5Contact(ctx, ss, { contact_id: 'P-PROM', name: 'EXAMPLE Jordan', first_name: 'Jordan', holiday_override: 'NONE', last_touched_at: '2026-12-20T10:00:00-07:00' });
+
+  // RBAC: sync & draftbot forbidden from life.*
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'life.list', key: syncKey }).error.code, 'FORBIDDEN');
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'life.list', key: draftKey }).error.code, 'FORBIDDEN');
+
+  const saved = ctx.dispatchApiRequest_({
+    action: 'life.save', session: sess.session,
+    contact_id: 'P-PROM', kind: 'promise', label: 'Send Jordan that book', event_date: '2026-12-29'
+  });
+  assert.strictEqual(saved.data.event.next_checkin_on, '2027-01-01');
+
+  ctx.dispatchApiRequest_({ action: 'queue.build', session: sess.session, override_date: '2027-01-01T08:00:00-07:00' });
+  const qid = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.find(it => it.contact_id === 'P-PROM').queue_id;
+
+  // Mark opened then sync BOTH incoming and outgoing touches -> life card MUST stay open!
+  ctx.dispatchApiRequest_({ action: 'queue.opened', session: sess.session, queue_id: qid });
+  ctx.dispatchApiRequest_({
+    action: 'sync.push_touches', key: syncKey,
+    touches: [
+      { contact_id: 'P-PROM', touched_at: '2027-01-01T09:00:00-07:00', channel: 'imessage', direction: 'in', source: 'mac_sync', dedupe_key: 'in-1' },
+      { contact_id: 'P-PROM', touched_at: '2027-01-01T09:05:00-07:00', channel: 'imessage', direction: 'out', source: 'mac_sync', dedupe_key: 'out-1' }
+    ]
+  });
+  const afterTouch = ctx.dispatchApiRequest_({ action: 'today.get', session: sess.session }).data.items.find(it => it.queue_id === qid);
+  assert.ok(afterTouch, 'Life card must NOT auto-close after synced touches');
+  assert.strictEqual(afterTouch.talked_recently, true);
+
+  // contact.get includes active life_events
+  const cGet = ctx.dispatchApiRequest_({ action: 'contact.get', session: sess.session, contact_id: 'P-PROM' });
+  assert.strictEqual(cGet.data.life_events.length, 1);
+
+  // Promise Done schedules next weekly check-in (+7d -> 2027-01-08)
+  const done1 = ctx.dispatchApiRequest_({ action: 'life.done', session: sess.session, queue_id: qid, override_date: '2027-01-01T10:00:00-07:00' });
+  assert.strictEqual(done1.data.event.checkin_n, 2);
+  assert.strictEqual(done1.data.event.next_checkin_on, '2027-01-08');
+
+  // Undo restores queue row AND previous checkin_n=1 & next_checkin_on='2027-01-01'
+  const undo = ctx.dispatchApiRequest_({ action: 'queue.undo', session: sess.session, queue_id: qid });
+  assert.strictEqual(undo.ok, true);
+  const evRestored = ctx.dispatchApiRequest_({ action: 'life.list', session: sess.session, contact_id: 'P-PROM' }).data.events[0];
+  assert.strictEqual(evRestored.checkin_n, 1);
+  assert.strictEqual(evRestored.next_checkin_on, '2027-01-01');
+
+  // End closes event and queue row as life_ended
+  const ended = ctx.dispatchApiRequest_({ action: 'life.end', session: sess.session, event_id: saved.data.event.event_id });
+  assert.strictEqual(ended.ok, true);
+  assert.strictEqual(ended.data.status, 'ended');
+  assert.strictEqual(ctx.dispatchApiRequest_({ action: 'life.list', session: sess.session, contact_id: 'P-PROM' }).data.events.length, 0);
 });
 
 

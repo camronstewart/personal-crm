@@ -112,6 +112,7 @@ function handleContactGet_(ss, req) {
     recent_context: contextMap[String(req.contact_id)] || [],
     notes: readNotesForContact_(ss, req.contact_id, NOTES_MAX_PER_CONTACT),
     suggestions: readPendingSuggestions_(ss, req.contact_id),
+    life_events: readActiveLifeEventsForContact_(ss, req.contact_id),
     tags: listCatalogTags_(ss)
   };
 }

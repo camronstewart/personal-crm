@@ -130,7 +130,10 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
   }
 
   var toAppend = [];
-  var counts = { birthday: 0, anniversary: 0, holiday: 0, birthday_heads_up: 0, overdue: 0, expired: expiredCount, superseded: 0, stale_closed: staleClosed };
+  var counts = { birthday: 0, anniversary: 0, holiday: 0, birthday_heads_up: 0, life_event: 0, overdue: 0, expired: expiredCount, superseded: 0, stale_closed: staleClosed };
+  var birthdayTierByCid = {};
+  var contactsById = {};
+  for (var cbi = 0; cbi < contacts.length; cbi++) contactsById[String(contacts[cbi].contact_id)] = contacts[cbi];
 
   for (var ci = 0; ci < contacts.length; ci++) {
     var c = contacts[ci];
@@ -243,20 +246,39 @@ function runQueueBuild_(ss, actor, requestId, overrideDate) {
       }
     }
 
-    // Priority 4: Overdue check-in
-    if (!createdTodayForContact && !openOverdueByCid[c.contact_id] && !recentDismissedOverdue[c.contact_id]) {
-      var cadence = getCadenceForContact_(c, config);
+    if (createdTodayForContact) {
+      birthdayTierByCid[String(c.contact_id)] = true;
+    }
+  }
+
+  // Priority 3.5 (v5 Phase B): Life events (after birthday tier, before overdue)
+  var lifeRes = buildLifeEventQueueRows_(ss, todayYmd, nowIso, contactsById, existingKeys, qRows, birthdayTierByCid);
+  for (var lr = 0; lr < lifeRes.rows.length; lr++) {
+    toAppend.push(lifeRes.rows[lr]);
+  }
+  counts.life_event = lifeRes.count;
+
+  // Priority 4: Overdue check-in (suppressed if birthday tier or open life card)
+  for (var ci2 = 0; ci2 < contacts.length; ci2++) {
+    var c2 = contacts[ci2];
+    if (toBool_(c2.archived) || toBool_(c2.muted)) continue;
+    if (birthdayTierByCid[String(c2.contact_id)]) continue;
+    if (lifeRes.openLifeByCid[String(c2.contact_id)]) continue;
+    var ch2 = c2.preferred_channel || (c2.phone_e164 ? 'iMessage' : 'Gmail');
+
+    if (!openOverdueByCid[c2.contact_id] && !recentDismissedOverdue[c2.contact_id]) {
+      var cadence = getCadenceForContact_(c2, config);
       if (cadence !== null) {
-        var snoozedUntil = String(c.snoozed_until || '').trim();
+        var snoozedUntil = String(c2.snoozed_until || '').trim();
         if (!snoozedUntil || snoozedUntil <= todayYmd) {
-          var daysSince = computeDaysSince_(c, todayYmd);
+          var daysSince = computeDaysSince_(c2, todayYmd);
           if (daysSince > cadence) {
-            var ovKey = 'overdue:' + c.contact_id + ':' + todayYmd;
+            var ovKey = 'overdue:' + c2.contact_id + ':' + todayYmd;
             if (!existingKeys[ovKey]) {
-              var ovDraft = buildTemplateDraft_(templates, c, 'overdue', channel, todayYear, '');
+              var ovDraft = buildTemplateDraft_(templates, c2, 'overdue', ch2, todayYear, '');
               toAppend.push(rowToArray_('DraftQueue', {
-                queue_id: genQueueId_(), contact_id: c.contact_id, trigger_type: 'overdue', trigger_key: ovKey,
-                due_date: todayYmd, channel: channel, draft_text: ovDraft.text, draft_subject: ovDraft.subject,
+                queue_id: genQueueId_(), contact_id: c2.contact_id, trigger_type: 'overdue', trigger_key: ovKey,
+                due_date: todayYmd, channel: ch2, draft_text: ovDraft.text, draft_subject: ovDraft.subject,
                 draft_source: 'template', gmail_draft_id: '', status: 'pending', snoozed_until: '',
                 created_at: nowIso, updated_at: nowIso, closed_reason: ''
               }));
@@ -313,7 +335,20 @@ function handleQueueMarkSent_(ss, actor, req) {
     request_id: ''
   });
   if (q.nudge_id) syncGroupNudgeStatus_(ss, q.nudge_id, nowIso);
-  writeAudit_(ss, actor, 'queue.mark_sent', req.request_id || '', 'queue', q.queue_id, { status: q.status }, { status: 'sent', touch_id: touchRes.touch_id }, 'ok');
+  var beforeSent = { status: q.status };
+  var afterSent = { status: 'sent', touch_id: touchRes.touch_id };
+  if (q.trigger_type === 'life_event' && q.event_id) {
+    var advSent = advanceLifeEventCheckin_(ss, q.event_id, formatDateMt_(nowDate_()), nowIso);
+    beforeSent.event_id = advSent.before.event_id;
+    beforeSent.checkin_n = advSent.before.checkin_n;
+    beforeSent.next_checkin_on = advSent.before.next_checkin_on;
+    beforeSent.event_status = advSent.before.event_status;
+    afterSent.event_id = advSent.after.event_id;
+    afterSent.checkin_n = advSent.after.checkin_n;
+    afterSent.next_checkin_on = advSent.after.next_checkin_on;
+    afterSent.event_status = advSent.after.event_status;
+  }
+  writeAudit_(ss, actor, 'queue.mark_sent', req.request_id || '', 'queue', q.queue_id, beforeSent, afterSent, 'ok');
   return { queue_id: q.queue_id, status: 'sent', touch_id: touchRes.touch_id };
 }
 
@@ -346,8 +381,21 @@ function handleQueueDismiss_(ss, actor, req) {
   var qSh = getTab_(ss, 'DraftQueue');
   qSh.getRange(q._row, 11).setValue('dismissed');
   qSh.getRange(q._row, 14).setValue(nowIso);
-  qSh.getRange(q._row, 15).setValue('dismissed');
-  writeAudit_(ss, actor, 'queue.dismiss', req.request_id || '', 'queue', q.queue_id, { status: q.status }, { status: 'dismissed' }, 'ok');
+  qSh.getRange(q._row, 15).setValue(q.trigger_type === 'life_event' ? 'life_done' : 'dismissed');
+  var beforeDis = { status: q.status };
+  var afterDis = { status: 'dismissed' };
+  if (q.trigger_type === 'life_event' && q.event_id) {
+    var advDis = advanceLifeEventCheckin_(ss, q.event_id, formatDateMt_(nowDate_()), nowIso);
+    beforeDis.event_id = advDis.before.event_id;
+    beforeDis.checkin_n = advDis.before.checkin_n;
+    beforeDis.next_checkin_on = advDis.before.next_checkin_on;
+    beforeDis.event_status = advDis.before.event_status;
+    afterDis.event_id = advDis.after.event_id;
+    afterDis.checkin_n = advDis.after.checkin_n;
+    afterDis.next_checkin_on = advDis.after.next_checkin_on;
+    afterDis.event_status = advDis.after.event_status;
+  }
+  writeAudit_(ss, actor, 'queue.dismiss', req.request_id || '', 'queue', q.queue_id, beforeDis, afterDis, 'ok');
   return { queue_id: q.queue_id, status: 'dismissed' };
 }
 
@@ -404,12 +452,15 @@ function handleQueueUndo_(ss, actor, req) {
   var q = findQueueRow_(ss, req.queue_id);
   var auditRows = readTable_(ss, 'Audit', 0);
   var prevStatus = 'pending';
+  var prevLife = null;
   for (var i = auditRows.length - 1; i >= 0; i--) {
     var a = auditRows[i];
     if (a.entity === 'queue' && a.entity_id === q.queue_id && a.before_json) {
       try {
         var b = JSON.parse(a.before_json);
-        if (b.status) { prevStatus = b.status; break; }
+        if (b.status) prevStatus = b.status;
+        if (b.event_id && b.checkin_n !== undefined) prevLife = b;
+        if (b.status || prevLife) break;
       } catch (e) {}
     }
   }
@@ -418,6 +469,18 @@ function handleQueueUndo_(ss, actor, req) {
   qSh.getRange(q._row, 11, 1, 2).setValues([[prevStatus, '']]);
   qSh.getRange(q._row, 14, 1, 2).setValues([[nowIso, '']]);
   if (q.nudge_id) syncGroupNudgeStatus_(ss, q.nudge_id, nowIso);
+  if (prevLife && prevLife.event_id) {
+    try {
+      var evRestore = findLifeEventById_(ss, prevLife.event_id);
+      var evSh = getTab_(ss, 'LifeEvents');
+      evSh.getRange(evRestore._row, 7, 1, 3).setValues([[
+        String(prevLife.next_checkin_on || ''),
+        Number(prevLife.checkin_n || 1),
+        String(prevLife.event_status || 'active')
+      ]]);
+      evSh.getRange(evRestore._row, 12).setValue(nowIso);
+    } catch (e) {}
+  }
   writeAudit_(ss, actor, 'queue.undo', req.request_id || '', 'queue', q.queue_id, { status: q.status }, { status: prevStatus }, 'ok');
   return { queue_id: q.queue_id, status: prevStatus };
 }
@@ -482,9 +545,18 @@ function handleTodayGet_(ss) {
 
   var draftSourceByQid = {};
   var nudgeIdByQid = {};
+  var eventIdByQid = {};
+  var triggerKeyByQid = {};
   for (var q = 0; q < qRows.length; q++) {
     draftSourceByQid[String(qRows[q].queue_id)] = String(qRows[q].draft_source || 'template');
     if (qRows[q].nudge_id) nudgeIdByQid[String(qRows[q].queue_id)] = String(qRows[q].nudge_id);
+    if (qRows[q].event_id) eventIdByQid[String(qRows[q].queue_id)] = String(qRows[q].event_id);
+    triggerKeyByQid[String(qRows[q].queue_id)] = String(qRows[q].trigger_key || '');
+  }
+  var lifeEventsList = readLifeEventsSafe_(ss);
+  var lifeEventById = {};
+  for (var lei = 0; lei < lifeEventsList.length; lei++) {
+    lifeEventById[String(lifeEventsList[lei].event_id)] = lifeEventsList[lei];
   }
   var nudgesList = readGroupNudgesSafe_(ss);
   var groupNudgesMap = {};
@@ -511,6 +583,28 @@ function handleTodayGet_(ss) {
   for (var k = 0; k < items.length; k++) {
     items[k].draft_source = draftSourceByQid[String(items[k].queue_id)] || 'template';
     items[k].nudge_id = nudgeIdByQid[String(items[k].queue_id)] || '';
+    items[k].event_id = eventIdByQid[String(items[k].queue_id)] || '';
+    if (items[k].trigger_type === 'life_event' && items[k].event_id && lifeEventById[items[k].event_id]) {
+      var lev = lifeEventById[items[k].event_id];
+      var tkParts = String(triggerKeyByQid[String(items[k].queue_id)] || '').split(':');
+      var cn = Number(tkParts[2] || lev.checkin_n || 1);
+      var cObj = contactById[String(items[k].contact_id)];
+      items[k].life_event = {
+        event_id: String(lev.event_id),
+        kind: String(lev.kind || ''),
+        label: String(lev.label || ''),
+        event_date: String(lev.event_date || ''),
+        checkin_n: cn,
+        tone: String(lev.tone || (isGentleLifeKind_(lev.kind) ? 'gentle' : 'normal')),
+        reason_line: buildLifeEventReasonLine_(lev, cObj, cn)
+      };
+      if (cObj && cObj.last_touched_at) {
+        var ds = computeDaysSince_(cObj, todayYmd);
+        items[k].talked_recently = (ds >= 0 && ds <= 3);
+      } else {
+        items[k].talked_recently = false;
+      }
+    }
     items[k].recent_context = contextMap[String(items[k].contact_id)] || [];
     var c = contactById[String(items[k].contact_id)];
     if (c) {

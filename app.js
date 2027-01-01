@@ -47,7 +47,7 @@
     toastTimer: null
   };
 
-  const BUILD_VERSION = "v5.0";
+  const BUILD_VERSION = "v5.1";
   const DRAFT_SAVE_DEBOUNCE_MS = 700;
   const draftSaveTimers = {};
   const draftStatusTimers = {};
@@ -961,6 +961,7 @@
     else if (item.trigger_type === "anniversary") badgeClass += " is-anniversary";
     else if (item.trigger_type === "holiday") badgeClass += " is-holiday";
     else if (item.trigger_type === "campaign") badgeClass += " is-campaign";
+    else if (item.trigger_type === "life_event") badgeClass += " is-life-event";
     else if (item.trigger_type === "overdue") badgeClass += " is-overdue";
 
     let badgeText = item.badge || "⏰ Overdue";
@@ -1040,20 +1041,33 @@
           '<input type="text" class="quick-note-input" name="note" maxlength="300" placeholder="Add note (saved for AI drafts)…" aria-label="Add note for ' + esc(item.name) + '">' +
           '<button type="submit" class="quick-note-btn">Save</button>' +
         "</form>" +
+        (item.trigger_type === "life_event" && item.life_event && item.life_event.reason_line
+          ? '<p class="life-reason-line">' + esc(item.life_event.reason_line) + "</p>"
+          : "") +
+        (item.trigger_type === "life_event" && item.talked_recently
+          ? '<span class="life-recent-pill">You talked recently</span>'
+          : "") +
         renderRecentContextStrip(item.recent_context, { key: contextKey, firstName: firstNameOf(item) }) +
         draftBlock +
         primaryAction +
-        '<div class="touch-row">' +
-          '<button type="button" class="btn btn-secondary" data-action="log-call" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">📞 Logged call</button>' +
-          '<button type="button" class="btn btn-secondary" data-action="log-inperson" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">🤝 Saw in person</button>' +
-        "</div>" +
-        '<div class="card-footer">' +
-          '<div class="snooze-group">' +
-            '<button type="button" class="snooze-pill" data-action="snooze-1w" data-qid="' + qid + '">⏰ +1w</button>' +
-            '<button type="button" class="snooze-pill" data-action="snooze-1m" data-qid="' + qid + '">+1m</button>' +
-          "</div>" +
-          '<button type="button" class="btn-link" data-action="more-menu" data-qid="' + qid + '" aria-label="More options for ' + esc(item.name) + '">' + svgMore() + "</button>" +
-        "</div>" +
+        (item.trigger_type === "life_event"
+          ? '<div class="life-card-actions">' +
+              '<button type="button" class="btn btn-secondary" data-action="life-done" data-qid="' + qid + '" data-event-id="' + esc(item.event_id || (item.life_event && item.life_event.event_id) || "") + '">✓ Done</button>' +
+              '<button type="button" class="snooze-pill" data-action="life-snooze-1w" data-qid="' + qid + '">⏰ +1w</button>' +
+              '<button type="button" class="snooze-pill" data-action="life-snooze-1m" data-qid="' + qid + '">+1m</button>' +
+              '<button type="button" class="btn btn-outline" data-action="life-end" data-qid="' + qid + '" data-event-id="' + esc(item.event_id || (item.life_event && item.life_event.event_id) || "") + '">End event</button>' +
+            "</div>"
+          : '<div class="touch-row">' +
+              '<button type="button" class="btn btn-secondary" data-action="log-call" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">📞 Logged call</button>' +
+              '<button type="button" class="btn btn-secondary" data-action="log-inperson" data-cid="' + esc(item.contact_id) + '" data-name="' + esc(item.name) + '">🤝 Saw in person</button>' +
+            "</div>" +
+            '<div class="card-footer">' +
+              '<div class="snooze-group">' +
+                '<button type="button" class="snooze-pill" data-action="snooze-1w" data-qid="' + qid + '">⏰ +1w</button>' +
+                '<button type="button" class="snooze-pill" data-action="snooze-1m" data-qid="' + qid + '">+1m</button>' +
+              "</div>" +
+              '<button type="button" class="btn-link" data-action="more-menu" data-qid="' + qid + '" aria-label="More options for ' + esc(item.name) + '">' + svgMore() + "</button>" +
+            "</div>") +
       "</article>"
     );
   }
@@ -1915,6 +1929,7 @@
     let recentContext = [];
     let notes = [];
     let suggestions = [];
+    let lifeEvents = [];
     let catalogTags = (state.contacts.tags && state.contacts.tags.length) ? state.contacts.tags.slice() : DEFAULT_TAGS.slice();
 
     if (contactId) {
@@ -1928,6 +1943,7 @@
         );
         notes = Array.isArray(res && res.notes) ? res.notes : [];
         suggestions = Array.isArray(res && res.suggestions) ? res.suggestions : [];
+        lifeEvents = Array.isArray(res && res.life_events) ? res.life_events : [];
         if (Array.isArray(res && res.tags) && res.tags.length) catalogTags = res.tags;
       } catch (err) {
         closeModal();
@@ -2010,12 +2026,37 @@
                 ? '<details class="notes-log"' + (notes.length > 3 ? "" : " open") + ">" +
                     "<summary>Dated notes (" + notes.length + ")</summary>" +
                     '<div class="notes-log-list">' +
-                      notes.map((n) =>
-                        '<div class="notes-log-item"><span class="tabular">' + esc(String(n.noted_on || "").slice(5).replace("-", "/")) + "</span><span>" + esc(n.note_text) + "</span></div>"
+                      notes.map((n, nIdx) =>
+                        '<div class="notes-log-item">' +
+                          '<div class="notes-log-item-main"><span class="tabular">' + esc(String(n.noted_on || "").slice(5).replace("-", "/")) + "</span><span>" + esc(n.note_text) + "</span></div>" +
+                          '<button type="button" class="note-followup-btn" data-follow-up-note="' + nIdx + '">Follow up</button>' +
+                        "</div>"
                       ).join("") +
                     "</div>" +
                   "</details>"
                 : '<p class="field-hint" style="margin:6px 0 0">No dated notes yet.</p>') +
+            "</div>"
+          : "") +
+        (contactId
+          ? '<div class="life-events-section">' +
+              '<div class="life-events-section-head">' +
+                "<label>Life events (" + lifeEvents.length + ")</label>" +
+                '<button type="button" class="btn btn-secondary" id="ce-add-life-event-btn" style="min-height:44px;padding:0 12px;font-size:13px">+ Add event</button>' +
+              "</div>" +
+              (lifeEvents.length
+                ? lifeEvents.map((ev, eIdx) =>
+                    '<div class="life-event-row">' +
+                      '<div class="life-event-row-info">' +
+                        '<span class="life-event-row-label">' + esc(ev.label) + "</span>" +
+                        '<span class="life-event-row-meta">' + esc(ev.kind + (ev.next_checkin_on ? " · next " + ev.next_checkin_on : "")) + "</span>" +
+                      "</div>" +
+                      '<div class="life-event-row-btns">' +
+                        '<button type="button" class="btn btn-secondary" data-edit-life-event="' + eIdx + '">Edit</button>' +
+                        '<button type="button" class="btn btn-outline" data-end-life-event="' + esc(ev.event_id) + '">End</button>' +
+                      "</div>" +
+                    "</div>"
+                  ).join("")
+                : '<p class="field-hint" style="margin:0">No active life events. Tap Follow up on any note or + Add event.</p>') +
             "</div>"
           : "") +
         (contactId && suggestions.length
@@ -2132,6 +2173,38 @@
         syncTagButtons();
       }
       if (addTagBtn) addTagBtn.addEventListener("click", addInlineTag);
+      body.querySelectorAll("[data-follow-up-note]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.getAttribute("data-follow-up-note"));
+          const n = notes[idx];
+          if (n) openLifeEventSheet(contact, { note: n });
+        });
+      });
+      const addLifeBtn = body.querySelector("#ce-add-life-event-btn");
+      if (addLifeBtn) {
+        addLifeBtn.addEventListener("click", () => openLifeEventSheet(contact, {}));
+      }
+      body.querySelectorAll("[data-edit-life-event]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.getAttribute("data-edit-life-event"));
+          const ev = lifeEvents[idx];
+          if (ev) openLifeEventSheet(contact, { event: ev });
+        });
+      });
+      body.querySelectorAll("[data-end-life-event]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const evId = btn.getAttribute("data-end-life-event");
+          if (!evId) return;
+          try {
+            await runActionWithStatus(() => API.call("life.end", { event_id: evId }));
+            showToast("Life event ended");
+            openContactEditor(contactId);
+            refreshToday(false);
+          } catch (err) {
+            showToast(err.message || "Could not end life event");
+          }
+        });
+      });
       if (newTagInput) {
         newTagInput.addEventListener("keydown", (e) => {
           if (e.key === "Enter") {
@@ -2309,6 +2382,233 @@
     { key: "custom", label: "✏️ Custom", defaultMsg: "Hey {first_name}, hope you're doing great! Just wanted to check in." }
   ];
 
+
+
+  /* ---------- v5 Phase B: Life Event Form Sheet ---------- */
+  const LIFE_EVENT_KINDS = [
+    { value: "mission", label: "Mission" },
+    { value: "baby", label: "New baby" },
+    { value: "job", label: "New job" },
+    { value: "move", label: "Move" },
+    { value: "illness", label: "Surgery / illness" },
+    { value: "loss", label: "Loss of a loved one" },
+    { value: "wedding", label: "Wedding" },
+    { value: "promise", label: "Promise" },
+    { value: "custom", label: "Custom" }
+  ];
+
+  function addDaysClient(ymd, days) {
+    const p = String(ymd || "").slice(0, 10).split("-").map(Number);
+    if (p.length !== 3) return ymd;
+    const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + days));
+    return d.toISOString().slice(0, 10);
+  }
+
+  function addMonthsClient(ymd, months) {
+    const p = String(ymd || "").slice(0, 10).split("-").map(Number);
+    if (p.length !== 3) return ymd;
+    const m = p[1] - 1 + months;
+    const ty = p[0] + Math.floor(m / 12);
+    const tm = ((m % 12) + 12) % 12;
+    const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+    const day = Math.min(p[2], lastDay);
+    return ty + "-" + String(tm + 1).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+  }
+
+  function defaultCheckinsClient(kind, eventDate, missionaryType) {
+    const d = eventDate || denverYmd(new Date());
+    if (kind === "mission") {
+      const hm = missionaryType === "sister" ? 18 : 24;
+      return [
+        { date: addMonthsClient(d, 1), label: "+1 mo" },
+        { date: addMonthsClient(d, 3), label: "+3 mo" },
+        { date: addMonthsClient(d, 12), label: "+12 mo" },
+        { date: addMonthsClient(d, hm), label: "homecoming" }
+      ];
+    }
+    if (kind === "baby") return [{ date: addDaysClient(d, 14), label: "+2 wk" }, { date: addMonthsClient(d, 3), label: "+3 mo" }, { date: addMonthsClient(d, 12), label: "1st bday" }];
+    if (kind === "job") return [{ date: addMonthsClient(d, 1), label: "+1 mo" }, { date: addMonthsClient(d, 6), label: "+6 mo" }];
+    if (kind === "move") return [{ date: addDaysClient(d, 14), label: "+2 wk" }, { date: addMonthsClient(d, 3), label: "+3 mo" }];
+    if (kind === "illness") return [{ date: addDaysClient(d, 3), label: "+3 days" }, { date: addDaysClient(d, 14), label: "+2 wk" }];
+    if (kind === "loss") return [{ date: addDaysClient(d, 7), label: "+1 wk" }, { date: addMonthsClient(d, 1), label: "+1 mo" }, { date: addMonthsClient(d, 12), label: "1-yr mark" }];
+    if (kind === "wedding") return [{ date: addMonthsClient(d, 1), label: "+1 mo" }, { date: addMonthsClient(d, 12), label: "1st anniv" }];
+    if (kind === "promise") return [{ date: addDaysClient(d, 3), label: "+3 days" }];
+    return [{ date: addDaysClient(d, 7), label: "+1 wk" }];
+  }
+
+  function isBackendUnsupportedLifeError(err) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    return msg.includes("unknown action") || msg.includes("not allowed to call life");
+  }
+
+  function openLifeEventSheet(contact, opts) {
+    const o = opts || {};
+    const existing = o.event || null;
+    const note = o.note || null;
+    const startKind = existing ? existing.kind : "mission";
+    const startDate = existing ? existing.event_date : ((note && note.noted_on) ? String(note.noted_on).slice(0, 10) : denverYmd(new Date()));
+    const startLabel = existing ? existing.label : ((note && note.note_text) ? String(note.note_text).slice(0, 120) : "");
+    let missionaryType = "elder";
+
+    let checkins = existing && Array.isArray(existing.schedule) && existing.schedule.length
+      ? existing.schedule.map((s) => ({ date: s.date, label: s.label || "" }))
+      : defaultCheckinsClient(startKind, startDate, missionaryType);
+
+    const notePreviewHtml = note
+      ? '<div class="life-note-preview">' + esc(String(note.noted_on || "").slice(5).replace("-", "/") + ' · "' + String(note.note_text || "").slice(0, 110) + '"') + "</div>"
+      : "";
+
+    const bodyHtml =
+      '<form id="life-event-form" class="sheet-actions" novalidate>' +
+        '<div id="le-degraded-slot"></div>' +
+        notePreviewHtml +
+        '<div class="field">' +
+          '<label for="le-kind">Type</label>' +
+          '<select id="le-kind" name="kind">' +
+            LIFE_EVENT_KINDS.map((k) => '<option value="' + esc(k.value) + '"' + (k.value === startKind ? " selected" : "") + ">" + esc(k.label) + "</option>").join("") +
+          "</select>" +
+        "</div>" +
+        '<div class="field" id="le-mission-wrap"' + (startKind === "mission" ? "" : ' style="display:none"') + ">" +
+          "<label>Mission length</label>" +
+          '<div class="life-mission-toggle">' +
+            '<label class="group-reason-pill is-selected"><input type="radio" name="missionary_type" value="elder" checked><span>Elder (+24 mo)</span></label>' +
+            '<label class="group-reason-pill"><input type="radio" name="missionary_type" value="sister"><span>Sister (+18 mo)</span></label>' +
+          "</div>" +
+        "</div>" +
+        '<div class="field">' +
+          '<label for="le-label">Label</label>' +
+          '<input type="text" id="le-label" name="label" maxlength="120" value="' + esc(startLabel) + '" placeholder="e.g. Josh mission to Brazil" required>' +
+        "</div>" +
+        '<div class="field">' +
+          '<label for="le-date">Event date</label>' +
+          '<input type="date" id="le-date" name="event_date" value="' + esc(startDate) + '" required>' +
+        "</div>" +
+        '<div id="le-gentle-note" class="group-degraded-banner"' + ((startKind === "illness" || startKind === "loss") ? "" : ' style="display:none"') + ">Gentle tone: no jokes or exclamation points. You review every draft.</div>" +
+        '<div class="field">' +
+          "<label>Check-ins</label>" +
+          '<div id="le-promise-hint" class="field-hint"' + (startKind === "promise" ? "" : ' style="display:none"') + ">Starts in +3 days, then repeats weekly until Done or End.</div>" +
+          '<div class="life-checkin-list" id="le-checkins-list"></div>' +
+          '<button type="button" class="btn btn-secondary btn-full" id="le-add-checkin-btn" style="margin-top:8px">+ Add check-in</button>' +
+        "</div>" +
+        '<div class="error-banner" id="le-error" style="display:none"></div>' +
+        '<button type="submit" class="btn btn-primary btn-full" id="le-submit-btn">' + (existing ? "Save changes" : "Save event") + "</button>" +
+      "</form>";
+
+    openSheetModal(existing ? "Edit life event" : "Follow up on this note", bodyHtml, (body) => {
+      const form = body.querySelector("#life-event-form");
+      const kindSel = body.querySelector("#le-kind");
+      const missionWrap = body.querySelector("#le-mission-wrap");
+      const gentleNote = body.querySelector("#le-gentle-note");
+      const promiseHint = body.querySelector("#le-promise-hint");
+      const labelInp = body.querySelector("#le-label");
+      const dateInp = body.querySelector("#le-date");
+      const listEl = body.querySelector("#le-checkins-list");
+      const addBtn = body.querySelector("#le-add-checkin-btn");
+      const degradedSlot = body.querySelector("#le-degraded-slot");
+      const errBox = body.querySelector("#le-error");
+      const submitBtn = body.querySelector("#le-submit-btn");
+
+      function renderCheckins() {
+        listEl.innerHTML = checkins.map((c, idx) =>
+          '<div class="life-checkin-row">' +
+            '<span class="life-checkin-num">' + (idx + 1) + "</span>" +
+            '<input type="date" data-le-ci-date="' + idx + '" value="' + esc(c.date) + '" aria-label="Check-in ' + (idx + 1) + ' date">' +
+            '<span class="life-checkin-tag">' + esc(c.label || "custom") + "</span>" +
+            '<button type="button" class="life-checkin-remove" data-le-ci-rm="' + idx + '" aria-label="Remove check-in ' + (idx + 1) + '">✕</button>' +
+          "</div>"
+        ).join("");
+        listEl.querySelectorAll("[data-le-ci-date]").forEach((inp) => {
+          inp.addEventListener("change", () => {
+            const idx = Number(inp.getAttribute("data-le-ci-date"));
+            if (checkins[idx]) checkins[idx].date = inp.value;
+          });
+        });
+        listEl.querySelectorAll("[data-le-ci-rm]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-le-ci-rm"));
+            if (checkins.length > 1) {
+              checkins.splice(idx, 1);
+              renderCheckins();
+            }
+          });
+        });
+      }
+
+      function recomputeDefaults() {
+        const k = kindSel.value;
+        missionWrap.style.display = k === "mission" ? "" : "none";
+        gentleNote.style.display = (k === "illness" || k === "loss") ? "" : "none";
+        promiseHint.style.display = k === "promise" ? "" : "none";
+        checkins = defaultCheckinsClient(k, dateInp.value || denverYmd(new Date()), missionaryType);
+        renderCheckins();
+      }
+
+      kindSel.addEventListener("change", recomputeDefaults);
+      dateInp.addEventListener("change", recomputeDefaults);
+      form.querySelectorAll('input[name="missionary_type"]').forEach((r) => {
+        r.addEventListener("change", () => {
+          missionaryType = r.value;
+          form.querySelectorAll("#le-mission-wrap .group-reason-pill").forEach((pill) => {
+            const inp = pill.querySelector("input");
+            pill.classList.toggle("is-selected", Boolean(inp && inp.checked));
+          });
+          recomputeDefaults();
+        });
+      });
+
+      addBtn.addEventListener("click", () => {
+        const lastDate = checkins.length ? checkins[checkins.length - 1].date : (dateInp.value || denverYmd(new Date()));
+        checkins.push({ date: addMonthsClient(lastDate, 1), label: "custom" });
+        renderCheckins();
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        errBox.style.display = "none";
+        degradedSlot.innerHTML = "";
+        const lbl = labelInp.value.trim();
+        if (!lbl) {
+          errBox.textContent = "Please enter a label for this life event.";
+          errBox.style.display = "block";
+          return;
+        }
+        const k = kindSel.value;
+        const offsetsPayload = k === "promise"
+          ? [{ date: checkins[0] ? checkins[0].date : addDaysClient(dateInp.value, 3), label: "+3d" }, "weekly"]
+          : checkins.filter((c) => c.date).map((c) => ({ date: c.date, label: c.label || undefined }));
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Saving…";
+        try {
+          await runActionWithStatus(() => API.call("life.save", {
+            event_id: existing ? existing.event_id : undefined,
+            contact_id: contact.contact_id,
+            kind: k,
+            label: lbl,
+            event_date: dateInp.value,
+            missionary_type: missionaryType,
+            checkin_offsets: offsetsPayload,
+            source_note_id: note ? note.note_id : (existing ? existing.source_note_id : "")
+          }));
+          closeModal();
+          showToast(existing ? "Life event updated ✓" : "Life event saved ✓");
+          if (contact && contact.contact_id) openContactEditor(contact.contact_id);
+          refreshToday(false);
+        } catch (err) {
+          if (isBackendUnsupportedLifeError(err)) {
+            degradedSlot.innerHTML = '<div class="group-degraded-banner">Life events aren\'t enabled on the server yet. Once the Apps Script Phase B update is deployed, tap <strong>Refresh app</strong> in Settings.</div>';
+          } else {
+            errBox.textContent = err.message || "Could not save life event.";
+            errBox.style.display = "block";
+          }
+          submitBtn.disabled = false;
+          submitBtn.textContent = existing ? "Save changes" : "Save event";
+        }
+      });
+
+      renderCheckins();
+    });
+  }
 
   /* ---------- v5 Phase A: Group Nudge Composer Sheet ---------- */
   function defaultGroupTemplateClient(reason, line) {
@@ -2878,6 +3178,16 @@
           handleQueueResolution("group.update_member", { queue_id: qid, member_action: "skip" }, "Skipped", true);
         } else if (act === "group-remove") {
           handleQueueResolution("group.update_member", { queue_id: qid, member_action: "remove" }, "Removed from nudge", true);
+        } else if (act === "life-done") {
+          const evId = el.getAttribute("data-event-id") || "";
+          handleQueueResolution("life.done", { queue_id: qid, event_id: evId }, "Check-in done ✓", true);
+        } else if (act === "life-snooze-1w") {
+          handleQueueResolution("life.snooze", { queue_id: qid, period: "1w" }, "Snoozed 1 week", true);
+        } else if (act === "life-snooze-1m") {
+          handleQueueResolution("life.snooze", { queue_id: qid, period: "1m" }, "Snoozed 1 month", true);
+        } else if (act === "life-end") {
+          const evId = el.getAttribute("data-event-id") || "";
+          handleQueueResolution("life.end", { queue_id: qid, event_id: evId }, "Life event ended", true);
         } else if (act === "group-close") {
           const nid = el.getAttribute("data-nudge-id");
           if (nid) {

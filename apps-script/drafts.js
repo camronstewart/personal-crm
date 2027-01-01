@@ -162,6 +162,18 @@ function handleDraftPull_(ss) {
   var nudgesList = readGroupNudgesSafe_(ss);
   var nudgeById = {};
   for (var ni = 0; ni < nudgesList.length; ni++) nudgeById[String(nudgesList[ni].nudge_id)] = nudgesList[ni];
+  var lifeList = readLifeEventsSafe_(ss);
+  var lifeById = {};
+  var activeLifeByCid = {};
+  for (var li = 0; li < lifeList.length; li++) {
+    var lev = lifeList[li];
+    lifeById[String(lev.event_id)] = lev;
+    if (String(lev.status) === 'active') {
+      var lcid = String(lev.contact_id);
+      if (!activeLifeByCid[lcid]) activeLifeByCid[lcid] = [];
+      activeLifeByCid[lcid].push({ event_id: lev.event_id, kind: lev.kind, label: lev.label, event_date: lev.event_date, next_checkin_on: lev.next_checkin_on, tone: lev.tone || (isGentleLifeKind_(lev.kind) ? 'gentle' : 'normal') });
+    }
+  }
   var items = [];
   for (var j = 0; j < qRows.length; j++) {
     var q = qRows[j];
@@ -197,7 +209,12 @@ function handleDraftPull_(ss) {
       nudge_id: q.nudge_id || '',
       tag: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].tag || '') : '',
       reason: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].reason || '') : '',
-      reason_text: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].reason_text || '') : ''
+      reason_text: (q.nudge_id && nudgeById[String(q.nudge_id)]) ? String(nudgeById[String(q.nudge_id)].reason_text || '') : '',
+      event_id: q.event_id || '',
+      tone: (q.event_id && lifeById[String(q.event_id)]) ? String(lifeById[String(q.event_id)].tone || (isGentleLifeKind_(lifeById[String(q.event_id)].kind) ? 'gentle' : 'normal')) : 'normal',
+      life_event_kind: (q.event_id && lifeById[String(q.event_id)]) ? String(lifeById[String(q.event_id)].kind || '') : '',
+      life_event_label: (q.event_id && lifeById[String(q.event_id)]) ? String(lifeById[String(q.event_id)].label || '') : '',
+      open_life_events: activeLifeByCid[String(c.contact_id)] || []
     });
   }
   return { voice_notes: config.voice_notes || '', items: items };
@@ -209,6 +226,9 @@ function handleDraftPropose_(ss, actor, req) {
   var qRows = readTable_(ss, 'DraftQueue', 0);
   var byQid = {};
   for (var i = 0; i < qRows.length; i++) byQid[qRows[i].queue_id] = qRows[i];
+  var lifeRowsP = readLifeEventsSafe_(ss);
+  var lifeByIdP = {};
+  for (var lpi = 0; lpi < lifeRowsP.length; lpi++) lifeByIdP[String(lifeRowsP[lpi].event_id)] = lifeRowsP[lpi];
 
   var updated = 0;
   var skipped = 0;
@@ -223,6 +243,14 @@ function handleDraftPropose_(ss, actor, req) {
     }
     var newText = String(p.draft_text).trim();
     var newSubj = p.draft_subject !== undefined ? String(p.draft_subject).trim() : q.draft_subject;
+    if (q.trigger_type === 'life_event' && q.event_id && lifeByIdP[String(q.event_id)]) {
+      var levP = lifeByIdP[String(q.event_id)];
+      var toneP = String(levP.tone || (isGentleLifeKind_(levP.kind) ? 'gentle' : 'normal')).toLowerCase();
+      if (toneP === 'gentle') {
+        newText = stripExclamationMarks_(newText);
+        newSubj = stripExclamationMarks_(newSubj);
+      }
+    }
     qSh.getRange(q._row, 7, 1, 3).setValues([[newText, newSubj, 'ai_bot']]);
     qSh.getRange(q._row, 14).setValue(nowIso);
     updated++;

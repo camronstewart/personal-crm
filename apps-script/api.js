@@ -14,14 +14,15 @@ var ROLE_ACTIONS = {
     'shortlist.get', 'shortlist.update', 'shortlist.commit',
     'config.get', 'config.set', 'sync.run_google',
     'tags.list', 'suggestion.accept', 'suggestion.dismiss',
-    'group.preview', 'group.queue', 'group.update_member', 'group.add_back', 'group.close'
+    'group.preview', 'group.queue', 'group.update_member', 'group.add_back', 'group.close',
+    'life.save', 'life.done', 'life.snooze', 'life.end', 'life.list'
   ]
 };
 
 var READ_ONLY_ACTIONS = {
   'auth.devices': true, 'today.get': true, 'contacts.list': true, 'contact.get': true,
   'shortlist.get': true, 'config.get': true, 'sync.lookup': true, 'draft.pull': true, 'campaign.preview': true,
-  'tags.list': true, 'group.preview': true
+  'tags.list': true, 'group.preview': true, 'life.list': true
 };
 
 function jsonResponse_(obj) {
@@ -29,7 +30,7 @@ function jsonResponse_(obj) {
 }
 
 function doGet() {
-  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 5, tz: CRM_TZ } });
+  return jsonResponse_({ ok: true, data: { service: 'Personal CRM API', schema_version: 6, tz: CRM_TZ } });
 }
 
 function doPost(e) {
@@ -149,6 +150,11 @@ function executeAction_(ss, auth, action, req) {
     case 'group.update_member': return handleGroupUpdateMember_(ss, auth.actor, req);
     case 'group.add_back': return handleGroupAddBack_(ss, auth.actor, req);
     case 'group.close': return handleGroupClose_(ss, auth.actor, req);
+    case 'life.save': return handleLifeSave_(ss, auth.actor, req);
+    case 'life.done': return handleLifeDone_(ss, auth.actor, req);
+    case 'life.snooze': return handleLifeSnooze_(ss, auth.actor, req);
+    case 'life.end': return handleLifeEnd_(ss, auth.actor, req);
+    case 'life.list': return handleLifeList_(ss, req);
     default: throw makeError_('VALIDATION', 'Unknown action: ' + action);
   }
 }
